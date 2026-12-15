@@ -6,7 +6,7 @@ optionally, the **Sponsored Brands keyword report**. The dashboard analyses them
 prioritised action plan. It also produces a **bulk file you can upload to Amazon Ads directly**.
 
 Past reports can be uploaded on their own (no bulk file) into a per-client **report history**.
-A **7 / 14 / 30 / 60 / 90-day window** in the top bar then analyses every report in that window,
+A **7 / 14 / 30 / 60 / 90-day window**, or **custom dates** (type a range or click a report in the history to use its dates), in the top bar then analyses every report in that window,
 so the decisions and the AI summaries use more data than one 14-day upload.
 
 ## What it does
@@ -38,7 +38,7 @@ so the decisions and the AI summaries use more data than one 14-day upload.
 
 ### Analysis window and report history
 - Every SP search term and SB report is stored by date per client (`DATA_DIR/reports/<client>/`), whether uploaded with a period or on its own.
-- With *Last N days* selected, the window ends on the current period's end date. Search terms, harvests, negatives, n-grams, target bids, campaign metrics and budget use come from the merged reports in the window. Placements, product ads and CTR/impressions stay on the bulk file (search term reports only list searches that got a click).
+- With *Last N days* selected, the window ends on the current period's end date. With *Custom dates*, it is exactly the range you pick (up to 366 days); the dialog shows how many of those days your SP and SB reports cover. Search terms, harvests, negatives, n-grams, target bids, campaign metrics and budget use come from the merged reports in the window. Placements, product ads and CTR/impressions stay on the bulk file (search term reports only list searches that got a click).
 - Where two reports cover the same day, the newer upload wins. A summary report covering more days than the window is prorated by day.
 - The overview shows how many days of the window are covered, and compares with the prior N days when at least 80% of them are covered.
 The generated bulk file uses the sheet name, all columns, and the enum values

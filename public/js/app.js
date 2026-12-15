@@ -48,7 +48,7 @@
     strategy: { label: 'Bid strategy', icon: 'strategy' }, ngram: { label: 'N-gram negatives', icon: 'ngrams' },
     sbBid: { label: 'SB bids', icon: 'brands' }, sbPause: { label: 'SB pauses', icon: 'brands' }, sbNegative: { label: 'SB negatives', icon: 'negative' },
   };
-  const WINDOWS = [[0, 'Upload period'], [7, 'Last 7 days'], [14, 'Last 14 days'], [30, 'Last 30 days'], [60, 'Last 60 days'], [90, 'Last 90 days']];
+  const WINDOWS = [[0, 'Upload period'], [7, 'Last 7 days'], [14, 'Last 14 days'], [30, 'Last 30 days'], [60, 'Last 60 days'], [90, 'Last 90 days'], [-2, 'Custom dates…']];
   const REPORT_LABEL = { sp: 'SP search terms', sb: 'Sponsored Brands' };
   const VIEWS = [
     { sec: 'Analyze' },
@@ -133,6 +133,8 @@
     if (!S.client) { renderPeriodSelect(); return; }
     localStorage.setItem('pamz-client', S.client.id);
     S.winDays = +((S.client.settings || {}).analysisDays) || 0;
+    S.winRange = (S.client.settings || {}).analysisRange || null;
+    if (S.winDays === -1 && !(S.winRange && S.winRange.start && S.winRange.end)) S.winDays = 0;
     [S.periods, S.reports] = await Promise.all([api('GET', `/api/clients/${S.client.id}/periods`), api('GET', `/api/clients/${S.client.id}/reports`).catch(() => [])]);
     renderPeriodSelect();
     if (S.periods.length) await selectPeriod(S.periods[0].id);
@@ -142,7 +144,8 @@
     sel.innerHTML = S.periods.length ? S.periods.map((p) => `<option value="${p.id}" ${S.period && p.id === S.period.id ? 'selected' : ''}>${esc(periodLabel(p))}</option>`).join('') : '<option>No data yet</option>';
     sel.disabled = !S.periods.length;
     const w = $('#winSel');
-    w.innerHTML = WINDOWS.map(([d, l]) => `<option value="${d}" ${S.winDays === d ? 'selected' : ''}>${l}</option>`).join('');
+    const opts = S.winDays === -1 && S.winRange ? WINDOWS.slice(0, -1).concat([[-1, `${fmtDate(S.winRange.start)} – ${fmtDateY(S.winRange.end)}`], WINDOWS[WINDOWS.length - 1]]) : WINDOWS;
+    w.innerHTML = opts.map(([d, l]) => `<option value="${d}" ${S.winDays === d ? 'selected' : ''}>${l}</option>`).join('');
     w.disabled = !S.periods.length;
   }
   async function selectPeriod(id) {
@@ -180,21 +183,24 @@
     return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([week, m]) => ({ week, m: E.derive(m) }));
   }
   const anchorEnd = () => S.period.end || (S.period.st && S.period.st.endDate) || (historyRange('sp') || {}).end || '';
-  const winLabel = () => (S.result && S.result.window.mode === 'window' ? `Last ${S.result.window.days} days · ${fmtDate(S.result.window.start)} – ${fmtDateY(S.result.window.end)}` : '');
+  const winLabel = () => { if (!S.result || S.result.window.mode !== 'window') return ''; const w = S.result.window; return w.custom ? `${fmtDate(w.start)} – ${fmtDateY(w.end)} · ${w.days} days` : `Last ${w.days} days · ${fmtDate(w.start)} – ${fmtDateY(w.end)}`; };
+  const winWords = (w) => (w.custom ? `the ${w.days} selected days` : `the last ${w.days} days`);
 
   async function analyzeCurrent() {
     if (!S.period) { S.result = null; return; }
     const settings = Object.assign({}, E.DEFAULT_SETTINGS, S.client.settings || {});
     const p = S.period; const days = S.winDays; const end = anchorEnd();
+    let wStart = ''; let wEnd = ''; let n = 0; const custom = days === -1 && !!S.winRange;
+    if (custom) { wStart = S.winRange.start; wEnd = S.winRange.end; n = E.daysBetween(wStart, wEnd); } else if (days > 0 && end) { wEnd = end; wStart = E.addDays(end, -(days - 1)); n = days; }
     let st = p.st || null; let sb = null; let win = null; S.prevWin = null; S.winNote = '';
     const bulkDays = p.start && p.end ? E.daysBetween(p.start, p.end) : (p.st && p.st.startDate ? E.daysBetween(p.st.startDate, p.st.endDate) : 14);
     let range = [(p.st && p.st.startDate) || p.start, (p.st && p.st.endDate) || p.end];
-    if (days > 0 && end) {
-      const start = E.addDays(end, -(days - 1));
+    if (wStart) {
+      const start = wStart; const end = wEnd; const days = n;
       const c = E.combineReports(await loadReports(S.reports.filter((r) => r.type === 'sp' && overlaps(r, start, end))), start, end);
       if (c.rows.length) {
         st = { source: 'library', rows: c.rows, startDate: start, endDate: end, currency: p.st && p.st.currency };
-        win = { days, start, end, coveredDays: c.coveredDays, reports: c.reports, bulkDays };
+        win = { days, start, end, custom, coveredDays: c.coveredDays, reports: c.reports, bulkDays };
         range = [start, end];
         const pr = historyTotals('sp', E.addDays(start, -days), E.addDays(start, -1));
         if (pr.coveredDays >= days * 0.8) S.prevWin = pr;
@@ -377,6 +383,7 @@
     const w = r.window; const out = [];
     if (w.mode === 'window') {
       out.push(`<span class="pill">${w.reports} SP report${w.reports > 1 ? 's' : ''} · ${w.coveredDays}/${w.days} days covered</span>`);
+      if (w.custom) out.push('<span class="pill">Custom dates</span>');
       if (w.coveredDays < w.days) out.push(`<span class="pill warn-pill">${w.days - w.coveredDays} days missing</span>`);
     } else out.push(`<span class="pill">${r.stSource === 'report' ? 'Search term report included' : r.stSource === 'bulk' ? 'Search terms from bulk file' : 'No search term data'}</span>`);
     if (S.sbMeta) out.push(`<span class="pill">Sponsored Brands · ${S.sbMeta.coveredDays}/${S.sbMeta.days} days</span>`);
@@ -447,7 +454,7 @@
     const r = S.result; const sm = (m) => ({ spend: +m.spend.toFixed(2), sales: +m.sales.toFixed(2), orders: m.orders, clicks: m.clicks, impressions: m.impressions, acos: m.sales ? +(m.acos * 100).toFixed(1) : null, cpc: +m.cpc.toFixed(2), cvr: +(m.cvr * 100).toFixed(1) });
     return {
       client: S.client.name, period: { start: r.period.start, end: r.period.end, days: r.period.days }, targetAcosPct: r.settings.targetAcos,
-      analysisWindow: r.window.mode === 'window' ? { days: r.window.days, coveredDays: r.window.coveredDays, reports: r.window.reports, note: 'Search-term, target and campaign metrics are from the report history for this window; placements and products are from the bulk file.' } : 'upload period',
+      analysisWindow: r.window.mode === 'window' ? { start: r.window.start, end: r.window.end, custom: !!r.window.custom, days: r.window.days, coveredDays: r.window.coveredDays, reports: r.window.reports, note: 'Search-term, target and campaign metrics are from the report history for this window; placements and products are from the bulk file.' } : 'upload period',
       totals: sm(r.total), comparedWith: compareBase() ? { label: compareBase().label, ...sm(E.derive(Object.assign(E.emptyM(), compareBase().m))) } : null, healthScore: r.health,
       weeklyTimeline: { sponsoredProducts: weekly('sp').slice(-16).map((w) => ({ week: w.week, ...sm(w.m) })), sponsoredBrands: weekly('sb').slice(-16).map((w) => ({ week: w.week, ...sm(w.m) })) },
       sponsoredBrands: r.sb ? { totals: sm(r.sb.total), newToBrandOrdersPct: +(r.sb.ntbPct * 100).toFixed(1), topOfSearchImpressionSharePct: +(r.sb.tosIS * 100).toFixed(1),
@@ -602,7 +609,7 @@
       ${S.ui.openCamp === c.id ? `<tr class="expand"><td colspan="12">${campDetail(c)}</td></tr>` : ''}`;
     const m = r.total;
     const foot = `<td>Total · ${r.campaigns.length} campaigns</td><td class="n">${money(r.campaigns.reduce((s, c) => s + (c.state === 'enabled' ? c.budget : 0), 0), 0)}</td><td></td><td class="n">${money(m.spend)}</td><td class="n">${money(m.sales)}</td><td class="n">${acosHtml(m)}</td><td class="n">${m.roas.toFixed(2)}</td><td class="n">${int(m.orders)}</td><td class="n">${pct(r.totalBulk.ctr, 2)}</td><td class="n">${pct(m.cvr)}</td><td class="n">${money(m.cpc)}</td><td class="n">${r.recs.filter((x) => !x.sb).length}</td>`;
-    return `<div class="card"><div class="card-h"><h3>Sponsored Products campaigns</h3><span class="sub">${r.window.mode === 'window' ? `Spend, sales and orders: last ${r.window.days} days of search-term data. CTR: bulk file. ` : ''}Click a campaign to see its targets and placements</span></div><div class="card-b" style="padding:12px 0 0">${table('camps', cols, r.campaigns, { rowHtml, foot, sortKey: 'spend' })}</div></div>
+    return `<div class="card"><div class="card-h"><h3>Sponsored Products campaigns</h3><span class="sub">${r.window.mode === 'window' ? `Spend, sales and orders: search-term data for ${winWords(r.window)}. CTR: bulk file. ` : ''}Click a campaign to see its targets and placements</span></div><div class="card-b" style="padding:12px 0 0">${table('camps', cols, r.campaigns, { rowHtml, foot, sortKey: 'spend' })}</div></div>
       ${r.other.length ? `<div class="card mt"><div class="card-h"><h3>Other ad types in this bulk file</h3><span class="sub">bulk file totals</span></div><div class="card-b">${table('other', [{ k: 't', label: 'Ad type', v: (o) => o.type }, { k: 'c', label: 'Campaigns', n: true, v: (o) => o.campaigns }, { k: 'e', label: 'Enabled', n: true, v: (o) => o.enabled }, { k: 'i', label: 'Impressions', n: true, f: (o) => int(o.m.impressions) }, { k: 's', label: 'Spend', n: true, f: (o) => money(o.m.spend) }, { k: 'sa', label: 'Sales', n: true, f: (o) => money(o.m.sales) }], r.other)}<p class="small muted">Sponsored Products and Sponsored Brands (from the SB report) are optimised. Other ad types are shown for reference.</p></div></div>` : ''}`;
   }
   function campDetail(c) {
@@ -740,7 +747,7 @@
     if (!b) {
       const rg = historyRange('sb');
       return `<div class="card"><div class="empty"><div class="ic">${icon('brands')}</div><h3>No Sponsored Brands data for these dates</h3>
-        <p>${rg ? `The Sponsored Brands report history covers ${fmtDate(rg.start)} – ${fmtDateY(rg.end)}. Choose a window in the top bar that includes those dates (for example Last 30, 60 or 90 days).` : 'Upload a Sponsored Brands Keyword report (Amazon Ads → Reports → Sponsored Brands → Keyword) together with a period, or on its own under Past reports. A Sponsored Brands Search term report also works.'}</p>
+        <p>${rg ? `The Sponsored Brands report history covers ${fmtDate(rg.start)} – ${fmtDateY(rg.end)}. Choose a window in the top bar that includes those dates (for example Last 30 / 60 / 90 days, or Custom dates).` : 'Upload a Sponsored Brands Keyword report (Amazon Ads → Reports → Sponsored Brands → Keyword) together with a period, or on its own under Past reports. A Sponsored Brands Search term report also works.'}</p>
         ${isAdmin() ? `<button class="btn primary" data-view-go="upload">${icon('upload')} Upload a Sponsored Brands report</button>` : ''}</div></div>`;
     }
     const m = b.total; const t = r.settings.targetAcos / 100;
@@ -904,7 +911,7 @@
         ${r.sb ? `<h3>Sponsored Brands</h3>${sbSnapshot(r).replace('<div class="card mt">', '<div class="card">').replace(/<a data-view-go[^]*?<\/a>/, '')}
         <div class="table-wrap" style="border:1px solid var(--border);margin-top:12px"><table class="t"><thead><tr><th>Keyword</th><th class="n">Spend</th><th class="n">Sales</th><th class="n">ACOS</th><th class="n">Orders</th><th class="n">New-to-brand</th></tr></thead><tbody>${r.sb.keywords.slice(0, 8).map((k) => `<tr><td><b>${esc(k.keyword)}</b> <span class="small muted">${esc(k.matchType.toLowerCase())}</span></td><td class="n">${money(k.m.spend)}</td><td class="n">${money(k.m.sales)}</td><td class="n">${acosHtml(k.m)}</td><td class="n">${int(k.m.orders)}</td><td class="n">${k.ntbPct ? pct(k.ntbPct, 0) : '—'}</td></tr>`).join('')}</tbody></table></div>` : ''}
         ${top.length ? `<h3>Top converting customer searches</h3><div class="table-wrap" style="border:1px solid var(--border)"><table class="t"><thead><tr><th>Search term</th><th class="n">Clicks</th><th class="n">Spend</th><th class="n">Sales</th><th class="n">ACOS</th></tr></thead><tbody>${top.map((t) => `<tr><td><b>${esc(t.term)}</b></td><td class="n">${int(t.m.clicks)}</td><td class="n">${money(t.m.spend)}</td><td class="n">${money(t.m.sales)}</td><td class="n">${acosHtml(t.m)}</td></tr>`).join('')}</tbody></table></div>` : ''}
-        <p class="small muted" style="margin-top:26px">Report generated ${new Date().toLocaleDateString('en-US', { dateStyle: 'medium' })} · Target ACOS ${r.settings.targetAcos}% · Source: Amazon Ads bulk file, Sponsored Products search term ${r.window.mode === 'window' ? `reports (last ${r.window.days} days)` : 'report'}${r.sb ? ' and Sponsored Brands report' : ''}.</p>
+        <p class="small muted" style="margin-top:26px">Report generated ${new Date().toLocaleDateString('en-US', { dateStyle: 'medium' })} · Target ACOS ${r.settings.targetAcos}% · Source: Amazon Ads bulk file, Sponsored Products search term ${r.window.mode === 'window' ? `reports (${esc(winLabel())})` : 'report'}${r.sb ? ' and Sponsored Brands report' : ''}.</p>
       </div>
     </div>`;
   }
@@ -1149,11 +1156,43 @@
     else if (act === 'sel-none') { S.result.recs.forEach((r) => { r.selected = false; }); saveDecisions(); rerenderView(); }
   });
   $('#clientSel').addEventListener('change', async (e) => { $('#content').innerHTML = '<div class="loading-screen"><span class="spin"></span></div>'; await selectClient(e.target.value); render(); });
-  $('#winSel').addEventListener('change', async (e) => {
-    S.winDays = +e.target.value; $('#content').innerHTML = '<div class="loading-screen"><span class="spin"></span></div>';
+  async function applyWindow(days, range) {
+    S.winDays = days; if (range) S.winRange = range;
+    $('#content').innerHTML = '<div class="loading-screen"><span class="spin"></span></div>';
     try { await analyzeCurrent(); } catch (err) { toast(err.message, true); }
-    render();
-    if (isAdmin() && S.client) { try { const c = await api('PUT', `/api/clients/${S.client.id}`, { settings: Object.assign({}, S.client.settings || {}, { analysisDays: S.winDays }) }); Object.assign(S.client, c); } catch { /* keeps working locally */ } }
+    renderPeriodSelect(); render();
+    if (isAdmin() && S.client) { try { const c = await api('PUT', `/api/clients/${S.client.id}`, { settings: Object.assign({}, S.client.settings || {}, { analysisDays: S.winDays }, S.winRange ? { analysisRange: S.winRange } : {}) }); Object.assign(S.client, c); } catch { /* keeps working locally */ } }
+  }
+  // Custom dates: pick any start/end, or take the dates of a report in the history
+  function customRangeModal() {
+    const rg = historyRange(); const cur = S.winRange || (S.result && S.result.window.mode === 'window' ? { start: S.result.window.start, end: S.result.window.end } : null) || rg || { start: '', end: '' };
+    const uniq = []; const seen = new Set();
+    S.reports.slice().sort((a, b) => b.end.localeCompare(a.end)).forEach((r) => { const k = r.start + r.end; if (seen.has(k)) return; seen.add(k); uniq.push(r); });
+    const chips = (rg ? [{ start: rg.start, end: rg.end, label: 'All report history' }] : []).concat(uniq.slice(0, 12).map((r) => ({ start: r.start, end: r.end, label: `${S.reports.filter((x) => x.start === r.start && x.end === r.end).map((x) => (x.type === 'sb' ? 'SB' : 'SP')).join(' + ')} · ${fmtDate(r.start)} – ${fmtDateY(r.end)}` })));
+    const m = modal('Custom dates', `<p class="small muted" style="margin:0 0 14px">Analyse any date range from the report history. Pick the dates, or click a report you have on hand to use its dates.</p>
+      ${chips.length ? `<div class="range-chips">${chips.map((c) => `<button class="btn sm" data-rng="${c.start}|${c.end}">${icon('calendar')}${esc(c.label)}</button>`).join('')}</div>` : '<p class="small">No reports in the history yet. Add some under Upload Data → Past reports.</p>'}
+      <div class="form-grid" style="margin-top:16px;grid-template-columns:1fr 1fr">
+        <div class="field"><label for="rgStart">Start date</label><input class="input" type="date" id="rgStart" value="${esc(cur.start)}"></div>
+        <div class="field"><label for="rgEnd">End date</label><input class="input" type="date" id="rgEnd" value="${esc(cur.end)}"></div>
+      </div><div class="small" id="rgCov" style="margin-top:12px;min-height:18px"></div>`,
+    '<button class="btn" data-close>Cancel</button><button class="btn primary" id="rgGo">Apply dates</button>', true);
+    const cov = () => {
+      const a = $('#rgStart').value; const b = $('#rgEnd').value; const el = $('#rgCov'); const go = $('#rgGo');
+      if (!a || !b || a > b) { el.innerHTML = '<span style="color:var(--crit-ink)">Choose a start date on or before the end date.</span>'; go.disabled = true; return; }
+      const n = E.daysBetween(a, b); if (n > 366) { el.innerHTML = '<span style="color:var(--crit-ink)">Pick 366 days or fewer.</span>'; go.disabled = true; return; }
+      const sp = historyDaily('sp', a, b).coveredDays; const sb = historyDaily('sb', a, b).coveredDays;
+      el.innerHTML = `${n} days · SP search term reports cover <b>${sp}</b> of them · Sponsored Brands <b>${sb}</b>${sp ? '' : '<br><span style="color:var(--warn-ink)">No SP report covers these dates, so the upload period will be shown instead.</span>'}`;
+      go.disabled = false;
+    };
+    $$('[data-rng]', m).forEach((b) => b.addEventListener('click', () => { const [a, z] = b.dataset.rng.split('|'); $('#rgStart').value = a; $('#rgEnd').value = z; cov(); }));
+    ['rgStart', 'rgEnd'].forEach((id) => $('#' + id).addEventListener('change', cov)); cov();
+    $('#rgGo').addEventListener('click', () => { const range = { start: $('#rgStart').value, end: $('#rgEnd').value }; m.remove(); applyWindow(-1, range); });
+    m.addEventListener('click', (e) => { if (e.target === m || e.target.closest('[data-close]')) renderPeriodSelect(); });
+  }
+  $('#winSel').addEventListener('change', (e) => {
+    const v = +e.target.value;
+    if (v === -2) { customRangeModal(); return; }
+    applyWindow(v);
   });
   $('#periodSel').addEventListener('change', async (e) => { $('#content').innerHTML = '<div class="loading-screen"><span class="spin"></span></div>'; await selectPeriod(e.target.value); render(); });
   $('#newClientBtn').addEventListener('click', newClientModal);

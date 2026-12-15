@@ -26,7 +26,7 @@
     lowImpressions: 500,     // per period, for "low visibility" bid raises
     budgetCapUtil: 85,       // % avg utilisation that counts as budget-capped
     placementMaxPct: 150,
-    analysisDays: 0,         // 0 = the uploaded period; 7/14/30/60/90 = rolling window from the report history
+    analysisDays: 0,         // 0 = the uploaded period; 7/14/30/60/90 = rolling window from the report history; -1 = custom dates (analysisRange)
     periodDays: 14,
     brandTerms: '',          // comma list: never negate terms containing these
   };
@@ -429,6 +429,7 @@
     const stSource = st ? (useWin ? 'library' : 'report') : (bulk.embeddedST ? 'bulk' : 'none');
     const periodStart = st ? st.startDate : ''; const periodEnd = st ? st.endDate : '';
     const days = periodStart && periodEnd ? daysBetween(periodStart, periodEnd) : S.periodDays;
+    const wl = win && win.custom ? `${days} selected days` : `last ${days} days`;
 
     // Rolling window: campaign and target metrics come from the report history, not the bulk file
     const winT = new Map(); const winCamp = new Map();
@@ -522,7 +523,7 @@
         target: t.term, targetType: asin ? 'Negative ASIN' : 'Negative Exact',
         current: null, proposed: asin ? 'Negative ASIN' : 'Negative Exact', unit: '', field: 'Match Type',
         action: asin ? 'Add negative ASIN target' : 'Add negative exact keyword',
-        reason: `${cnt(t.m.clicks)} clicks and ${fmt$(t.m.spend)} spent with no orders${useWin ? ` in the last ${days} days` : ''}. That is ${(t.m.spend / cpa).toFixed(1)}x the spend one sale is allowed at ${S.targetAcos}% ACOS (${fmt$(cpa)}).`,
+        reason: `${cnt(t.m.clicks)} clicks and ${fmt$(t.m.spend)} spent with no orders${useWin ? ` in the ${wl}` : ''}. That is ${(t.m.spend / cpa).toFixed(1)}x the spend one sale is allowed at ${S.targetAcos}% ACOS (${fmt$(cpa)}).`,
         impact: { type: 'savings', value: t.m.spend * 14 / Math.max(days, 1) },
         m: t.m,
       });
@@ -565,11 +566,11 @@
       if (m.orders >= 1) {
         if (m.acos > T * 1.15) {
           nb = Math.max(cur * (T / m.acos), cur * (1 - S.maxBidDown / 100));
-          reason = `ACOS ${fmtP(m.acos)} is above the ${S.targetAcos}% target on ${fmt$(m.spend)} spend${winM ? ` (last ${days} days)` : ''}. Lower the bid to bring cost per order in line.`;
+          reason = `ACOS ${fmtP(m.acos)} is above the ${S.targetAcos}% target on ${fmt$(m.spend)} spend${winM ? ` (${wl})` : ''}. Lower the bid to bring cost per order in line.`;
           pr = m.spend >= cpa * 2 ? 'high' : 'medium'; impact = { type: 'savings', value: m.spend * (1 - nb / cur) };
         } else if (m.acos < T * 0.75) {
           nb = cur * Math.min(1 + S.maxBidUp / 100, Math.max(1.08, T / m.acos));
-          reason = `Profitable: ACOS ${fmtP(m.acos)} against a ${S.targetAcos}% target${winM ? ` over the last ${days} days` : ''}. Raise the bid to win more of this traffic.`;
+          reason = `Profitable: ACOS ${fmtP(m.acos)} against a ${S.targetAcos}% target${winM ? ` over the ${wl}` : ''}. Raise the bid to win more of this traffic.`;
           pr = m.orders >= 2 ? 'high' : 'medium'; impact = { type: 'growth', value: m.sales * (nb / cur - 1) };
         }
       } else if (m.spend >= cpa && m.clicks >= S.negMinClicks) {
@@ -577,11 +578,11 @@
         if (severity >= 3 && m.clicks >= 20) {
           add({ category: 'bid', priority: 'high', campaignName: c.name, adGroupName: t.adGroupName, campaignId: t.campaignId, adGroupId: t.adGroupId, entityRef: t,
             target: t.text, targetType: t.kind === 'keyword' ? `Keyword (${t.matchType})` : 'Auto target', current: 'enabled', proposed: 'paused', unit: '', field: 'State',
-            action: 'Pause target', reason: `${cnt(m.clicks)} clicks and ${fmt$(m.spend)} spent with 0 orders${winM ? ` in the last ${days} days` : ''} (${severity.toFixed(1)}x allowed cost per sale).`, impact: { type: 'savings', value: m.spend }, m });
+            action: 'Pause target', reason: `${cnt(m.clicks)} clicks and ${fmt$(m.spend)} spent with 0 orders${winM ? ` in the ${wl}` : ''} (${severity.toFixed(1)}x allowed cost per sale).`, impact: { type: 'savings', value: m.spend }, m });
           return;
         }
         nb = cur * (1 - (severity >= 2 ? S.maxBidDown : Math.min(S.maxBidDown, 20)) / 100);
-        reason = `${cnt(m.clicks)} clicks and ${fmt$(m.spend)} spent with no orders${winM ? ` in the last ${days} days` : ''}. Lower the bid to cut spend while it proves itself.`;
+        reason = `${cnt(m.clicks)} clicks and ${fmt$(m.spend)} spent with no orders${winM ? ` in the ${wl}` : ''}. Lower the bid to cut spend while it proves itself.`;
         pr = severity >= 2 ? 'high' : 'medium'; impact = { type: 'savings', value: m.spend * (1 - nb / cur) };
       } else if (!winM && m.impressions < S.lowImpressions && m.clicks < 3 && (c.m.acos <= T * 1.2 || c.m.orders === 0)) {
         nb = cur * 1.15;
