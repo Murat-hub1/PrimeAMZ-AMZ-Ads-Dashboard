@@ -645,6 +645,12 @@
       if (w.coveredDays < w.days) note += ` · ${w.coveredDays} of ${w.days} days with reports`;
       const used = (w.used || []).map((u) => { const m = S.reports.find((x) => x.id === u.id); return m ? `${fmtDate(m.start)} – ${fmtDate(m.end)}${u.days < m.days ? ` (${u.days} of ${m.days} days used)` : ''}` : ''; }).filter(Boolean);
       detail = `Search term reports: ${used.join(', ')}. Overlapping days are counted once.${S.sbMeta ? ` Sponsored Brands: ${S.sbMeta.coveredDays} of ${S.sbMeta.days} days.` : ''} Bids, budgets and IDs come from the bulk file of ${periodLabel(p)}.`;
+      // a summary report has one total per search term for its whole range: a shorter window can only be an estimate
+      const cut = (w.used || []).some((u) => { const m = S.reports.find((x) => x.id === u.id); return m && (u.granularity || m.granularity) === 'summary' && u.days < m.days; });
+      if (cut) {
+        note += ' · estimated';
+        detail += ` A summary report covers more days than this window, so its totals are split evenly by day: figures will not match Amazon exactly. For exact numbers, download search term reports with Time unit: Daily.`;
+      }
     } else {
       dates = r.period.start ? `${fmtDate(r.period.start)} – ${fmtDateY(r.period.end)}` : periodLabel(p);
       note = 'Upload period';
