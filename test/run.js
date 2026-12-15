@@ -1,0 +1,15 @@
+const XLSX = require('xlsx'); const E = require('../public/js/engine.js');
+const [bulkPath, stPath, outPath] = process.argv.slice(2);
+const bulk = E.parseWorkbook(XLSX, XLSX.readFile(bulkPath), 'bulk.xlsx');
+const st = stPath ? E.parseWorkbook(XLSX, XLSX.readFile(stPath, { cellDates: true }), 'st.xlsx') : null;
+const res = E.analyze({ bulk, st });
+console.log('period', res.period, 'src', res.stSource, 'health', res.health);
+console.log('total', JSON.stringify(res.total));
+console.log('counts', res.counts, 'wasted', res.wastedSpend);
+const byCat = {}; res.recs.forEach(r => byCat[r.category] = (byCat[r.category]||0)+1); console.log(byCat);
+res.recs.forEach(r => console.log(`[${r.priority}${r.selected?'*':' '}] ${r.category.padEnd(9)} ${r.campaignName.slice(0,28).padEnd(28)} | ${String(r.target).slice(0,34).padEnd(34)} ${r.current ?? ''} -> ${r.proposed} | ${r.reason.slice(0,90)}`));
+res.insights.forEach(i => console.log('INSIGHT', i.kind, i.title));
+const b = E.buildBulkRows(res, res.recs.filter(r => r.selected));
+console.log('bulk rows', b.rows.length);
+b.rows.forEach(o => console.log([o.Entity,o.Operation,o['Campaign ID'],o['Ad Group ID'],o['Keyword ID']||o['Product Targeting ID']||o['Ad ID'],o['Keyword Text']||o['Product Targeting Expression']||o.Placement||o.SKU||'',o['Match Type'],o.Bid,o.Percentage,o['Daily Budget'],o.State].join(' | ')));
+if (outPath) XLSX.writeFile(E.bulkWorkbook(XLSX, b), outPath);

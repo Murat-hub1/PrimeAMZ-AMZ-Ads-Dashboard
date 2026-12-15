@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PrimeAMZ · Ads Intelligence</title>
+<link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/app.css">
+<script>try{var t=localStorage.getItem('pamz-theme');if(t)document.documentElement.dataset.theme=t;}catch(e){}</script>
+</head>
+<body>
+<div class="app">
+  <aside class="side" id="side">
+    <div class="brand">
+      <div class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M7 20V5h6.5a4.5 4.5 0 0 1 0 9H7"/><circle cx="17.5" cy="19" r="1.6" fill="#fff" stroke="none"/></svg></div>
+      <div><div class="brand-name">Prime<b>AMZ</b></div><div class="brand-sub">Ads Intelligence</div></div>
+    </div>
+    <div class="client-box">
+      <label for="clientSel">Client account</label>
+      <select id="clientSel"></select>
+      <div class="mini-actions admin-only"><button id="newClientBtn" type="button">+ New client</button><button id="uploadSideBtn" type="button">⇪ Upload</button></div>
+    </div>
+    <nav class="nav" id="nav"></nav>
+    <div class="side-foot">
+      <div class="avatar" id="avatar">P</div>
+      <div class="who"><span id="whoName">PrimeAMZ</span><small id="whoRole">Admin</small></div>
+      <a href="/logout" title="Sign out"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg></a>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <button class="btn ghost menu-btn" id="menuBtn" type="button" aria-label="Menu">☰</button>
+      <div><div class="crumb" id="crumb"></div><h1 id="title">Overview</h1></div>
+      <div class="spacer"></div>
+      <select class="select" id="periodSel" title="Reporting period"></select>
+      <button class="btn ghost" id="themeBtn" type="button" title="Toggle theme" aria-label="Toggle theme"></button>
+      <button class="btn primary admin-only" id="dlTopBtn" type="button"></button>
+    </header>
+    <div class="content" id="content"><div class="loading-screen"><span class="spin"></span>Loading dashboard…</div></div>
+  </main>
+</div>
+<div class="toast-wrap" id="toasts"></div>
+<script src="/vendor/xlsx.full.min.js"></script>
+<script src="/vendor/chart.umd.min.js"></script>
+<script src="/js/engine.js"></script>
+<script src="/js/app.js"></script>
+</body>
+</html>

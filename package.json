@@ -1,0 +1,24 @@
+{
+  "name": "primeamz-dashboard",
+  "version": "1.0.0",
+  "description": "PrimeAMZ Amazon Ads bi-weekly optimisation dashboard",
+  "main": "server.js",
+  "directories": {
+    "test": "test"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "APP_PASSWORD=dev node server.js",
+    "test": "node test/run.js"
+  },
+  "dependencies": {
+    "chart.js": "^4.6.3",
+    "express": "^4.22.3",
+    "xlsx": "^0.18.5"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "UNLICENSED"
+}
