@@ -247,7 +247,7 @@ async function addReport(cid, r, idx) {
   const rows = cleanRows(r.rows || []);
   const sum = ENGINE.reportSummary(rows);
   const m = { id: newId(), type: r.type, fileName: String(r.fileName || '').slice(0, 160), start: r.start, end: r.end, days: ENGINE.daysBetween(r.start, r.end), currency: String(r.currency || '').slice(0, 8),
-    rows: rows.length, uploadedAt: r.uploadedAt || new Date().toISOString(), periodId: r.periodId || null, total: sum.total, daily: sum.daily };
+    rows: rows.length, uploadedAt: r.uploadedAt || new Date().toISOString(), periodId: r.periodId || null, total: sum.total, daily: sum.daily, granularity: sum.granularity };
   await fsp.mkdir(reportDir(cid), { recursive: true });
   await writeJsonAtomic(path.join(reportDir(cid), m.id + '.json.gz'), { id: m.id, rows }, true);
   idx.reports.push(m); if (own) await writeReportIndex(cid, idx);
@@ -271,10 +271,20 @@ async function migrateReports(cid, idx) {
   idx.migrated = true; await fsp.mkdir(reportDir(cid), { recursive: true }); await writeReportIndex(cid, idx);
   return idx;
 }
+/** Older history entries have no granularity (daily vs summary rows): read each report once to add it. */
+async function backfillGranularity(cid, idx) {
+  const todo = idx.reports.filter((r) => !r.granularity);
+  if (!todo.length) return idx;
+  for (const m of todo) {
+    try { const d = JSON.parse(zlib.gunzipSync(await fsp.readFile(path.join(reportDir(cid), m.id + '.json.gz'))).toString()); m.granularity = ENGINE.granularityOf(d.rows || []); } catch { m.granularity = 'summary'; }
+  }
+  await writeReportIndex(cid, idx);
+  return idx;
+}
 app.get('/api/clients/:cid/reports', wrap(async (req, res) => {
   if (!validId(req.params.cid)) throw notFound();
   const list = await readClients(); if (!list.find((x) => x.id === req.params.cid)) throw notFound('Client not found');
-  const idx = await lock(req.params.cid, async () => migrateReports(req.params.cid, await readReportIndex(req.params.cid)));
+  const idx = await lock(req.params.cid, async () => backfillGranularity(req.params.cid, await migrateReports(req.params.cid, await readReportIndex(req.params.cid))));
   res.json(idx.reports.slice().sort((a, b) => String(b.end).localeCompare(String(a.end)) || String(b.uploadedAt).localeCompare(String(a.uploadedAt))));
 }));
 app.get('/api/clients/:cid/reports/:rid', wrap(async (req, res) => {

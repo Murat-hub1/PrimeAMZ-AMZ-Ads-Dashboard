@@ -91,7 +91,12 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .brand-sub { font-size: 11px; line-height: 1.35; color: var(--side-text); letter-spacing: .14em; text-transform: uppercase; font-weight: 500; }
 .client-box { background: var(--side-2); border: 1px solid rgba(255, 255, 255, .12); border-radius: 12px; padding: 10px; }
 .client-box label { font-size: 10.5px; text-transform: uppercase; letter-spacing: .09em; color: var(--side-dim); display: block; margin: 0 0 6px 2px; }
-.client-box select { width: 100%; background: #06265f; border: 1px solid rgba(255, 255, 255, .18); border-radius: 8px; padding: 8px 10px; color: #fff; font-weight: 600; }
+.client-box select { width: 100%; background: #06265f url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239FDCFF' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 11px center / 12px; -webkit-appearance: none; appearance: none; border: 1px solid rgba(255, 255, 255, .18); border-radius: 8px; padding: 8px 32px 8px 10px; color: #fff; font-weight: 600; text-overflow: ellipsis; cursor: pointer; }
+.client-box select option { color: #0B1B3A; background: #fff; }
+.client-box .client-row { display: flex; gap: 6px; align-items: center; }
+.client-box .client-row select { flex: 1; min-width: 0; }
+.client-box .icon-btn { flex: none; width: 34px; height: 34px; display: grid; place-items: center; background: transparent; border: 1px solid rgba(255, 255, 255, .18); border-radius: 8px; color: var(--side-text); cursor: pointer; }
+.client-box .icon-btn:hover { border-color: var(--cyan); color: #fff; }
 .client-box .mini-actions { display: flex; gap: 6px; margin-top: 8px; }
 .client-box .mini-actions button { flex: 1; background: transparent; border: 1px dashed rgba(255, 255, 255, .28); color: var(--side-text); border-radius: 7px; padding: 5px; font-size: 12px; cursor: pointer; }
 .client-box .mini-actions button:hover { border-color: var(--cyan); color: #fff; }
@@ -126,6 +131,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .btn.sm { padding: 5px 10px; font-size: 12px; border-radius: 8px; }
 .btn:disabled { opacity: .5; cursor: not-allowed; }
 .select, .input { border: 1px solid var(--border-strong); background: var(--surface); border-radius: 10px; padding: 8px 12px; font-size: 13px; min-width: 0; }
+/* custom chevron with breathing room (the native arrow sat flush against the right edge) */
+select.select { -webkit-appearance: none; appearance: none; padding-right: 36px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%235B6B86' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 13px center; background-size: 12px; text-overflow: ellipsis; cursor: pointer; }
+[data-theme="dark"] select.select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23A9B6CE' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); }
+select.select::-ms-expand { display: none; }
 .select:focus, .input:focus { outline: 2px solid color-mix(in srgb, var(--brand) 35%, transparent); border-color: var(--brand); }
 .seg { display: inline-flex; background: var(--surface-3); border-radius: 10px; padding: 3px; gap: 2px; flex-wrap: wrap; }
 .seg button { border: 0; background: transparent; padding: 6px 12px; border-radius: 8px; font-size: 12.5px; font-weight: 600; color: var(--text-2); cursor: pointer; }
@@ -419,3 +428,16 @@ table.t { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 
 .t td > small { display: block; margin-top: 2px; font-size: 11.5px; }
 .range-chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .range-chips .btn svg { width: 14px; height: 14px; }
+
+/* action plan: what the plan is based on */
+.basis { display: flex; gap: 12px; align-items: flex-start; padding: 13px 16px; border-radius: 12px; background: color-mix(in srgb, var(--brand) 7%, var(--surface)); border: 1px solid color-mix(in srgb, var(--brand) 22%, var(--border)); margin-bottom: 14px; font-size: 13px; }
+.basis > svg { width: 18px; height: 18px; flex: none; color: var(--brand); margin-top: 2px; }
+.basis > div { flex: 1; min-width: 0; }
+.basis b { color: var(--text); }
+.basis p { margin: 3px 0 0; color: var(--text-2); line-height: 1.5; }
+.basis .btn { flex: none; align-self: center; }
+.notice.ok { background: var(--good-soft, color-mix(in srgb, var(--good) 12%, var(--surface))); }
+.notice.ok svg { color: var(--good); }
+.chip-btn { border: 1px dashed var(--border-strong); background: var(--surface); color: var(--text); border-radius: 999px; padding: 4px 11px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.chip-btn:hover { border-color: var(--brand); color: var(--brand); }
+@media (max-width: 720px) { .basis { flex-wrap: wrap; } }

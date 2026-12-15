@@ -39,6 +39,7 @@
     brands: '<path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
     calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
     trash: '<path d="M3 6h18M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
+    pencil: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
   };
   const icon = (n, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[n] || ''}</svg>`;
 
@@ -164,8 +165,12 @@
   // Totals for any date range from the stored daily summaries (no row download needed)
   function historyDaily(type, from, to) {
     const metas = S.reports.filter((r) => r.type === type && overlaps(r, from, to));
-    const pseudo = metas.map((r) => Object.assign({}, r, { rows: (r.daily || []).map((d) => ({ date: d.date, endDate: d.date, m: { impressions: d.impressions, clicks: d.clicks, spend: d.spend, sales: d.sales, orders: d.orders, units: 0 } })) }));
-    return E.combineReports(pseudo, from, to);
+    const mm = (d) => ({ impressions: d.impressions, clicks: d.clicks, spend: d.spend, sales: d.sales, orders: d.orders, units: 0 });
+    // summary reports stay one row so that overlapping reports can be subtracted from them (no double counting)
+    const pseudo = metas.map((r) => Object.assign({}, r, { rows: r.granularity === 'summary' && r.total ? [{ date: r.start, endDate: r.end, m: mm(r.total) }] : (r.daily || []).map((d) => ({ date: d.date, endDate: d.date, m: mm(d) })) }));
+    const c = E.combineReports(pseudo, from, to);
+    c.rows = c.rows.flatMap((r) => { const n = E.daysBetween(r.date, r.endDate || r.date); if (n <= 1) return [r]; const o = []; for (let i = 0; i < n; i++) { const m = {}; Object.keys(r.m).forEach((k) => { m[k] = r.m[k] / n; }); o.push({ date: E.addDays(r.date, i), endDate: E.addDays(r.date, i), m }); } return o; });
+    return c;
   }
   function historyTotals(type, from, to) {
     const c = historyDaily(type, from, to);
@@ -186,9 +191,18 @@
   const winLabel = () => { if (!S.result || S.result.window.mode !== 'window') return ''; const w = S.result.window; return w.custom ? `${fmtDate(w.start)} – ${fmtDateY(w.end)} · ${w.days} days` : `Last ${w.days} days · ${fmtDate(w.start)} – ${fmtDateY(w.end)}`; };
   const winWords = (w) => (w.custom ? `the ${w.days} selected days` : `the last ${w.days} days`);
 
+  /** Settings saved before the statistical rules kept the old defaults: let those fall back to the new ones. */
+  function rulesV2(s) {
+    if (s.rulesVersion >= 2) return s;
+    const o = Object.assign({}, s);
+    if (o.negMinClicks === 6) delete o.negMinClicks;
+    if (o.harvestMinOrders === 1) delete o.harvestMinOrders;
+    delete o.negCpaMultiple;
+    return o;
+  }
   async function analyzeCurrent() {
     if (!S.period) { S.result = null; return; }
-    const settings = Object.assign({}, E.DEFAULT_SETTINGS, S.client.settings || {});
+    const settings = Object.assign({}, E.DEFAULT_SETTINGS, rulesV2(S.client.settings || {}));
     const p = S.period; const days = S.winDays; const end = anchorEnd();
     let wStart = ''; let wEnd = ''; let n = 0; const custom = days === -1 && !!S.winRange;
     if (custom) { wStart = S.winRange.start; wEnd = S.winRange.end; n = E.daysBetween(wStart, wEnd); } else if (days > 0 && end) { wEnd = end; wStart = E.addDays(end, -(days - 1)); n = days; }
@@ -200,7 +214,7 @@
       const c = E.combineReports(await loadReports(S.reports.filter((r) => r.type === 'sp' && overlaps(r, start, end))), start, end);
       if (c.rows.length) {
         st = { source: 'library', rows: c.rows, startDate: start, endDate: end, currency: p.st && p.st.currency };
-        win = { days, start, end, custom, coveredDays: c.coveredDays, reports: c.reports, bulkDays };
+        win = { days, start, end, custom, coveredDays: c.coveredDays, reports: c.reports, bulkDays, used: c.used };
         range = [start, end];
         const pr = historyTotals('sp', E.addDays(start, -days), E.addDays(start, -1));
         if (pr.coveredDays >= days * 0.8) S.prevWin = pr;
@@ -216,6 +230,7 @@
     S.result = E.analyze({ bulk: p.bulk, st, sb, window: win, settings });
     const dec = S.period.decisions || {};
     S.result.recs.forEach((r) => { const d = dec[r.key]; if (d) { if (d.s !== undefined) r.selected = d.s; if (d.v !== undefined && d.v !== null) r.proposed = d.v; } });
+    syncLinked();
   }
 
   let saveT = null;
@@ -504,11 +519,11 @@
       <td>${prioTag(x.priority)}</td>
       <td><span class="tag brand">${icon(CATS[x.category].icon)}${CATS[x.category].label}</span><div class="small muted" style="margin-top:4px;max-width:150px">${esc(x.action)}</div></td>
       <td class="name"><span class="trunc" style="max-width:200px" title="${esc(x.campaignName)}">${esc(x.campaignName)}</span>${x.adGroupName && x.adGroupName !== x.campaignName ? `<small class="trunc" style="max-width:200px">${esc(x.adGroupName)}</small>` : ''}</td>
-      <td class="wrap"><b style="color:var(--text);font-size:13px">${esc(x.target)}</b> <span class="small muted">· ${esc(x.targetType)}</span><div style="margin-top:3px">${esc(x.reason)}</div></td>
+      <td class="wrap"><b style="color:var(--text);font-size:13px">${esc(x.target)}</b> <span class="small muted">· ${esc(x.targetType)}</span>${x.isolation ? ' <span class="tag neutral" title="Applied only together with the harvest of the same term">paired with harvest</span>' : ''}<div style="margin-top:3px">${esc(x.reason)}</div></td>
       <td>${changeCell(x)}</td>
       <td class="n">${x.impact.type === 'savings' && x.impact.value > 0 ? `<span class="tag good">−${money(x.impact.value, 0)}</span>` : x.impact.type === 'growth' ? '<span class="tag info">Growth</span>' : '<span class="muted">—</span>'}</td></tr>`;
     const sel = all.filter((x) => x.selected && !x.infoOnly);
-    return `
+    return `${dataBasis()}${brandNotice()}
     <div class="cat-chips">
       <div class="cat-chip ${S.ui.cat === 'all' ? 'on' : ''}" data-cat="all"><div class="ic">${icon('actions')}</div><div><b class="num">${all.length}</b><span>All recommendations</span></div></div>
       ${Object.keys(CATS).filter((k) => counts[k]).map((k) => `<div class="cat-chip ${S.ui.cat === k ? 'on' : ''}" data-cat="${k}"><div class="ic">${icon(CATS[k].icon)}</div><div><b class="num">${counts[k]}</b><span>${CATS[k].label}</span></div></div>`).join('')}
@@ -531,13 +546,57 @@
     </div>
     <p class="small muted" style="margin-top:14px">Harvested keywords go into one new manual campaign per source ad group (budget ${money(r.settings.harvestBudget, 0)}/day, "Dynamic bids - down only"), advertising the same SKUs. Review the edited values before uploading in Amazon Ads → Bulk operations.</p>`;
   }
+  /** What the action plan is based on: which dates, which reports, what comes from the bulk file. */
+  function dataBasis() {
+    const r = S.result; const w = r.window; const p = S.period;
+    const sp = S.reports.filter((x) => x.type === 'sp'); const rg = historyRange('sp');
+    const bulkNote = `Current bids, budgets, placements and IDs come from the bulk file of ${esc(periodLabel(p))}.`;
+    let head; let body; let action = '';
+    if (w.mode === 'window') {
+      const used = (w.used || []).map((u) => { const m = S.reports.find((x) => x.id === u.id); return m ? `${fmtDate(m.start)} – ${fmtDate(m.end)}${u.days < m.days ? ` (${u.days} of ${m.days} days)` : ''}` : ''; }).filter(Boolean);
+      head = `Based on ${w.custom ? 'your selected dates' : `the last ${w.days} days`} of history: ${fmtDate(w.start)} – ${fmtDateY(w.end)}`;
+      body = `Search terms, target and campaign results combine ${w.reports} search term report${w.reports === 1 ? '' : 's'} (${used.join(', ')}), covering ${w.coveredDays} of ${w.days} days; overlapping days are counted once.${S.sbMeta ? ` Sponsored Brands: ${S.sbMeta.reports} report${S.sbMeta.reports === 1 ? '' : 's'}, ${S.sbMeta.coveredDays} of ${S.sbMeta.days} days.` : ''} ${bulkNote}`;
+      if (w.coveredDays < w.days * 0.8) body += ' Some days have no report, so totals are lower than the full window.';
+    } else {
+      const pd = r.period.days || 14;
+      head = `Based on this upload period only: ${r.period.start ? `${fmtDate(r.period.start)} – ${fmtDateY(r.period.end)}` : esc(periodLabel(p))}`;
+      body = `${r.stSource === 'report' ? 'One search term report' : r.stSource === 'bulk' ? 'Search term data inside the bulk file' : 'No search term report'} (${pd} days). Earlier reports in the history are not used in this view. ${bulkNote}`;
+      const pS = r.period.start || ''; const pE = r.period.end || '';
+      const outside = pE ? sp.filter((x) => x.start < pS || x.end > pE) : [];
+      if (outside.length) {
+        const first = rg.start < pS ? rg.start : pS; const need = E.daysBetween(first, pE);
+        const best = [30, 60, 90].find((d) => d >= Math.min(need, 90)) || 30;
+        body += ` Your history has ${outside.length} more search term report${outside.length === 1 ? '' : 's'} (${fmtDate(rg.start)} – ${fmtDateY(rg.end)}): a longer window gives one-order terms the chance to prove themselves and makes negatives more certain.`;
+        action = `<button class="btn sm primary" data-act="use-window" data-days="${best}">Use last ${best} days</button>`;
+      }
+    }
+    return `<div class="basis">${icon(w.mode === 'window' ? 'calendar' : 'info')}<div><b>${head}</b><p>${body}</p></div>${action}</div>`;
+  }
+  function brandNotice() {
+    const r = S.result; const s = r.settings; const prot = r.protectedTerms || [];
+    const has = String(s.brandTerms || '').trim();
+    const chips = (r.brandCandidates || []).map((t) => `<button class="chip-btn" data-act="add-brand" data-term="${esc(t)}">+ ${esc(t)}</button>`).join('');
+    if (!has) {
+      if (!r.recs.some((x) => x.category === 'negative' || x.category === 'ngram' || x.category === 'sbNegative')) return '';
+      return `<div class="notice">${icon('alert')}<span><b>No brand terms set for this client.</b> Searches for your own brand could be suggested as negatives. Add your brand names${isAdmin() && chips ? ': likely ones from your campaign names are below' : ' in Settings'}. Your own advertised ASINs are always protected.${isAdmin() && chips ? `<span class="range-chips" style="margin-top:8px">${chips}</span>` : ''}</span></div>`;
+    }
+    if (!prot.length) return '';
+    return `<div class="notice ok">${icon('check')}<span><b>${prot.length} brand search${prot.length === 1 ? '' : 'es'} protected</b> from negation (brand terms: ${esc(has)}, close spellings included): ${prot.slice(0, 6).map((x) => `"${esc(x.term)}"`).join(', ')}${prot.length > 6 ? ` and ${prot.length - 6} more` : ''}.</span></div>`;
+  }
+  /** An isolation negative only goes out with its harvest: keep the two ticked together. */
+  function syncLinked(changed) {
+    const recs = S.result.recs; const byKey = new Map(recs.map((x) => [x.key, x]));
+    if (changed && changed.category === 'harvest') recs.forEach((x) => { if (x.linked === changed.key) x.selected = changed.selected; });
+    if (changed && changed.linked && changed.selected) { const h = byKey.get(changed.linked); if (h && !h.selected) { h.selected = true; toast('Its harvest was ticked too: the negative only makes sense next to the new Exact keyword'); } }
+    recs.forEach((x) => { if (x.linked && x.selected) { const h = byKey.get(x.linked); if (h && !h.selected) x.selected = false; } });
+  }
   function pActions() {
     $$('[data-cat]').forEach((el) => el.addEventListener('click', () => { S.ui.cat = el.dataset.cat; S.tables.recs && (S.tables.recs.page = 0); rerenderView(); }));
     $$('[data-prio]').forEach((el) => el.addEventListener('click', () => { S.ui.prio = el.dataset.prio; rerenderView(); }));
     const q = $('#recQ'); if (q) q.addEventListener('input', debounce(() => { S.ui.q = q.value; rerenderView(); $('#recQ').focus(); const v = $('#recQ').value; $('#recQ').setSelectionRange(v.length, v.length); }, 250));
     const so = $('#selOnly'); if (so) so.addEventListener('change', () => { S.ui.selOnly = so.checked; rerenderView(); });
-    $$('[data-sel]').forEach((el) => el.addEventListener('change', () => { const x = S.result.recs.find((y) => y.id === el.dataset.sel); x.selected = el.checked; saveDecisions(); rerenderView(); }));
-    const sa = $('#selAllVis'); if (sa) sa.addEventListener('change', () => { filteredRecs().forEach((x) => { if (!x.infoOnly) x.selected = sa.checked; }); saveDecisions(); rerenderView(); });
+    $$('[data-sel]').forEach((el) => el.addEventListener('change', () => { const x = S.result.recs.find((y) => y.id === el.dataset.sel); x.selected = el.checked; syncLinked(x); saveDecisions(); rerenderView(); }));
+    const sa = $('#selAllVis'); if (sa) sa.addEventListener('change', () => { filteredRecs().forEach((x) => { if (!x.infoOnly) x.selected = sa.checked; }); syncLinked(); saveDecisions(); rerenderView(); });
     $$('[data-edit]').forEach((el) => el.addEventListener('change', () => {
       const x = S.result.recs.find((y) => y.id === el.dataset.edit); let v = parseFloat(el.value);
       if (!isFinite(v) || v < 0) { el.value = x.proposed; return; }
@@ -940,18 +999,26 @@
   }
   function historyCard() {
     const admin = isAdmin();
+    // how many days of each report count once overlaps are resolved
+    const usedDays = {}; const combined = {};
+    ['sp', 'sb'].forEach((t) => { const rg = historyRange(t); if (!rg) return; const c = historyDaily(t, rg.start, rg.end); (c.used || []).forEach((u) => { usedDays[u.id] = u.days; }); combined[t] = { m: E.derive(c.rows.reduce((a, r) => E.addM(a, r.m), E.emptyM())), days: c.coveredDays, rg, sum: S.reports.filter((r) => r.type === t).reduce((a, r) => a + r.total.spend, 0) }; });
     const cols = [
       { k: 't', label: 'Report', sv: (r) => r.type, f: (r) => `<span class="tag ${r.type === 'sb' ? 'info' : 'brand'}">${REPORT_LABEL[r.type]}</span><small class="trunc muted" style="max-width:260px" title="${esc(r.fileName)}">${esc(r.fileName || '—')}</small>` },
       { k: 'd', label: 'Dates', sv: (r) => r.start, f: (r) => `${fmtDate(r.start)} – ${fmtDateY(r.end)}<small class="muted">${r.days} day${r.days === 1 ? '' : 's'}</small>` },
       { k: 'n', label: 'Rows', n: true, sv: (r) => r.rows, f: (r) => int(r.rows) },
+      { k: 'du', label: 'Days used', n: true, sv: (r) => usedDays[r.id] || 0, f: (r) => { const u = usedDays[r.id] || 0; return u === r.days ? `<span class="muted">all ${u}</span>` : `<span class="tag ${u ? 'warn' : 'neutral'}" title="${u ? `${r.days - u} of its days are taken from a finer or newer report` : 'Every day is covered by a finer or newer report'}">${u} of ${r.days}</span>`; } },
       { k: 's', label: 'Spend', n: true, sv: (r) => r.total.spend, f: (r) => money(r.total.spend) },
       { k: 'sa', label: 'Sales', n: true, sv: (r) => r.total.sales, f: (r) => money(r.total.sales) },
       { k: 'a', label: 'ACOS', n: true, sv: (r) => (r.total.sales ? r.total.spend / r.total.sales : 1e9), f: (r) => acosHtml(E.derive(Object.assign(E.emptyM(), r.total))) },
       { k: 'u', label: 'Added', sv: (r) => r.uploadedAt, f: (r) => `${new Date(r.uploadedAt).toLocaleDateString()}<small class="muted">${r.periodId ? 'with a period' : 'past report'}</small>` },
     ].concat(admin ? [{ k: 'x', label: '', f: (r) => `<button class="btn sm danger" data-del-report="${r.id}" aria-label="Delete report">${icon('trash')}</button>` }] : []);
     return `<div class="card mt"><div class="card-h"><h3>${icon('calendar').replace('<svg', '<svg width="16" height="16" style="color:var(--brand)"')} Report history</h3><span class="sub">${S.reports.length} report${S.reports.length === 1 ? '' : 's'} · used by the 7 / 14 / 30 / 60 / 90-day windows and the weekly timeline</span></div>
-      <div class="card-b">${S.reports.length ? coverageStrip() : '<p class="muted small" style="margin:0">No reports yet. Search term and Sponsored Brands reports uploaded with a period, or on their own as past reports, appear here.</p>'}</div>
+      <div class="card-b">${S.reports.length ? coverageStrip() + combinedNote(combined) : '<p class="muted small" style="margin:0">No reports yet. Search term and Sponsored Brands reports uploaded with a period, or on their own as past reports, appear here.</p>'}</div>
       ${S.reports.length ? `<div class="card-b" style="padding:0">${table('history', cols, S.reports, { sortKey: 'd', maxH: 460 })}</div>` : ''}</div>`;
+  }
+  function combinedNote(combined) {
+    const parts = Object.entries(combined).map(([t, c]) => `<b>${REPORT_LABEL[t]}</b>: ${money(c.m.spend)} spend, ${money(c.m.sales)} sales over ${c.days} day${c.days === 1 ? '' : 's'}${Math.abs(c.sum - c.m.spend) > 0.5 ? ` <span class="muted">(the reports add up to ${money(c.sum)}; ${money(c.sum - c.m.spend)} is overlap, counted once)</span>` : ''}`);
+    return parts.length ? `<p class="small" style="margin:12px 0 0">${icon('check').replace('<svg', '<svg width="13" height="13" style="color:var(--good);vertical-align:-2px"')} History totals with overlapping days counted once. ${parts.join(' · ')}</p>` : '';
   }
   function vUpload() {
     if (!S.client) return emptyState('Create a client first', 'Each client account keeps its own upload history and settings.', '<button class="btn primary" data-act="new-client">+ Create client</button>');
@@ -977,14 +1044,14 @@
       </ol><p class="small muted" style="margin-top:14px">Files are detected automatically: drop them in any box. The two reports also go into the report history.</p></div></div>`;
     } else {
       const rows = u.staged.map((f, i) => { const m = sumSpend(f.rows); const ov = S.reports.filter((r) => r.type === (f.kind === 'st' ? 'sp' : 'sb') && overlaps(r, f.startDate, f.endDate)).length;
-        return `<tr><td><span class="tag ${f.kind === 'sb' ? 'info' : 'brand'}">${f.kind === 'sb' ? 'Sponsored Brands' : 'SP search terms'}</span><small class="trunc muted" style="max-width:280px">${esc(f.fileName)}</small></td><td>${fmtDate(f.startDate)} – ${fmtDateY(f.endDate)}<small class="muted">${E.daysBetween(f.startDate, f.endDate)} days</small></td><td class="n">${int(f.rows.length)}</td><td class="n">${money(m.spend)}</td><td class="n">${money(m.sales)}</td><td>${ov ? `<span class="tag warn" title="For days both cover, this newer upload is used">Overlaps ${ov} report${ov > 1 ? 's' : ''}</span>` : '<span class="tag good">New dates</span>'}</td><td><button class="btn sm ghost" data-unstage="${i}" aria-label="Remove">✕</button></td></tr>`; }).join('');
+        return `<tr><td><span class="tag ${f.kind === 'sb' ? 'info' : 'brand'}">${f.kind === 'sb' ? 'Sponsored Brands' : 'SP search terms'}</span><small class="trunc muted" style="max-width:280px">${esc(f.fileName)}</small></td><td>${fmtDate(f.startDate)} – ${fmtDateY(f.endDate)}<small class="muted">${E.daysBetween(f.startDate, f.endDate)} days</small></td><td class="n">${int(f.rows.length)}</td><td class="n">${money(m.spend)}</td><td class="n">${money(m.sales)}</td><td>${ov ? `<span class="tag warn" title="Days covered twice are counted once: a daily report beats a summary, a shorter report beats a longer one, then the newest upload wins">Overlaps ${ov} report${ov > 1 ? 's' : ''}</span>` : '<span class="tag good">New dates</span>'}</td><td><button class="btn sm ghost" data-unstage="${i}" aria-label="Remove">✕</button></td></tr>`; }).join('');
       body = `<label class="drop" data-drop="staged"><input type="file" accept=".xlsx,.xls,.csv" multiple data-file="staged"><div class="ic">${icon('calendar')}</div><h4>Drop past report files</h4><p>Sponsored Products search term and Sponsored Brands keyword / search term reports. Any date range (daily, weekly or monthly), several files at once. No bulk file needed.</p></label>
         ${u.staged.length ? `<div class="table-wrap mt" style="border:1px solid var(--border)"><table class="t"><thead><tr><th>Report</th><th>Dates</th><th class="n">Rows</th><th class="n">Spend</th><th class="n">Sales</th><th>History</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
         <div style="display:flex;gap:10px;margin-top:16px;align-items:center"><button class="btn primary" id="repGo">${icon('upload')} Add ${u.staged.length} report${u.staged.length > 1 ? 's' : ''} to history</button><button class="btn ghost" id="repReset">Clear</button></div>` : ''}`;
       side = `<div class="card"><div class="card-h"><h3>How past reports are used</h3></div><div class="card-b"><ol class="steps">
         <li>Upload as many past reports as you have. Each one is stored by date in this client's report history.</li>
         <li>Pick Last 7, 14, 30, 60 or 90 days in the top bar. The search terms, target bids, budgets, Sponsored Brands keywords and AI summaries then use every report in that window.</li>
-        <li>Where two reports cover the same day, the newer upload is used. A monthly summary report is spread evenly across its days.</li>
+        <li>Overlapping dates are never counted twice. Each day is taken from one report: daily rows first, then the shorter report, then the newest upload. A monthly report that overlaps a 14-day report has that report's numbers subtracted, search term by search term, and keeps only the rest.</li>
         <li>The bulk file still comes from the latest full review: its IDs and current bids are what the changes are written against.</li>
       </ol></div></div>`;
     }
@@ -1068,9 +1135,9 @@
     ['targetAcos', 'Target ACOS', '%', 'The ACOS every rule optimises toward.'],
     ['minBid', 'Minimum bid', '$', 'Bids never go below this.'], ['maxBid', 'Maximum bid', '$', 'Bids never go above this.'],
     ['maxBidUp', 'Max bid increase per cycle', '%', 'Caps each raise, so changes stay gradual.'], ['maxBidDown', 'Max bid decrease per cycle', '%', 'Caps each cut.'],
-    ['negMinClicks', 'Negative: minimum clicks', '', 'A search term needs at least this many clicks with no order before it is negated.'],
-    ['negCpaMultiple', 'Negative: spend threshold', 'x CPA', 'Also needs spend ≥ this x target cost per order (AOV x target ACOS).'],
-    ['harvestMinOrders', 'Harvest: minimum orders', '', 'Orders a search term needs before it moves into a manual Exact campaign.'],
+    ['negMinClicks', 'Negative: minimum clicks', '', 'Never negate a search term on fewer clicks than this.'],
+    ['negConfidence', 'Negative: confidence', '%', 'How sure the data must be that a term converts below break-even (for target ACOS at its own cost per click) before it is negated. 80% ≈ spend of 1.6x one allowed sale with no order; 90% ≈ 2.3x.'],
+    ['harvestMinOrders', 'Harvest: minimum orders', '', 'Orders a search term needs before it is ticked to move into a manual Exact campaign. Terms with fewer are listed as unticked candidates.'],
     ['harvestMaxAcosMultiple', 'Harvest: max ACOS', 'x target', 'Only harvest terms with ACOS at or below this multiple of target.'],
     ['harvestBudget', 'New campaign daily budget', '$', 'Budget for each new harvest campaign.'],
     ['lowImpressions', 'Low-visibility threshold', 'impr.', 'Targets under this many impressions per period get a small bid raise.'],
@@ -1079,10 +1146,10 @@
   ];
   function vSettings() {
     if (!S.client) return emptyState('No client selected', 'Create a client first.', '<button class="btn primary" data-act="new-client">+ Create client</button>');
-    const s = Object.assign({}, E.DEFAULT_SETTINGS, S.client.settings || {});
+    const s = Object.assign({}, E.DEFAULT_SETTINGS, rulesV2(S.client.settings || {}));
     return `<div class="card"><div class="card-h"><h3>Client</h3></div><div class="card-b"><div class="form-grid">
         <div class="field"><label>Client name</label><input class="input" id="setName" value="${esc(S.client.name)}"></div>
-        <div class="field"><label>Brand terms (never negated)</label><input class="input" id="setBrand" value="${esc(s.brandTerms)}" placeholder="flowshot, pickleball flow"><small>Comma-separated. Search terms containing these are never negated.</small></div>
+        <div class="field"><label>Brand terms (never negated)</label><input class="input" id="setBrand" value="${esc(s.brandTerms)}" placeholder="flowshot, pickleball flow"><small>Comma-separated. Searches containing these, joined or split ("flow shot") or misspelled by a letter, are never negated, and brand keyword bids are cut by at most 10% per cycle.</small></div>
       </div></div></div>
       <div class="card mt"><div class="card-h"><h3>Optimisation rules</h3><span class="sub">Saved per client · applied to every period</span><span class="spacer"></span><button class="btn sm ghost" id="setDefaults">Reset to defaults</button></div><div class="card-b"><div class="form-grid">
         ${SETTING_FIELDS.map(([k, l, unit, help]) => `<div class="field"><label for="set_${k}">${l}</label><div class="with-unit"><input class="input num" type="number" step="any" min="0" id="set_${k}" value="${s[k]}">${unit ? `<span>${unit}</span>` : ''}</div><small>${help}</small></div>`).join('')}
@@ -1097,7 +1164,7 @@
     $('#setSave').addEventListener('click', async () => {
       const s = Object.assign({}, S.client.settings || {});
       SETTING_FIELDS.forEach(([k]) => { const v = parseFloat($('#set_' + k).value); if (isFinite(v)) s[k] = v; });
-      s.brandTerms = $('#setBrand').value;
+      s.brandTerms = $('#setBrand').value; s.rulesVersion = 2; delete s.negCpaMultiple;
       try {
         const c = await api('PUT', `/api/clients/${S.client.id}`, { name: $('#setName').value, settings: s });
         Object.assign(S.client, c); renderClientSelect(); await analyzeCurrent(); toast('Settings saved. Analysis updated.'); render();
@@ -1122,6 +1189,30 @@
     bg.innerHTML = `<div class="modal ${narrow ? 'narrow' : ''}" role="dialog" aria-modal="true"><div class="modal-h"><h3>${title}</h3><button class="btn ghost sm" data-close aria-label="Close">✕</button></div><div class="modal-b">${body}</div>${foot ? `<div class="modal-f">${foot}</div>` : ''}</div>`;
     bg.addEventListener('click', (e) => { if (e.target === bg || e.target.closest('[data-close]')) bg.remove(); });
     document.body.appendChild(bg); return bg;
+  }
+  async function addBrandTerm(term) {
+    if (!isAdmin() || !S.client || !term) return;
+    const s = Object.assign({}, S.client.settings || {});
+    const list = String(s.brandTerms || '').split(',').map((x) => x.trim()).filter(Boolean);
+    if (!list.includes(term)) list.push(term);
+    s.brandTerms = list.join(', ');
+    try { const c = await api('PUT', `/api/clients/${S.client.id}`, { settings: s }); Object.assign(S.client, c); await analyzeCurrent(); render(); toast(`"${term}" added to brand terms. Plan updated.`); } catch (e) { toast(e.message, true); }
+  }
+  function renameClientModal() {
+    if (!S.client) return;
+    const old = S.client.name;
+    const m = modal('Rename client', `<div class="field"><label>Client / brand name</label><input class="input" id="rnName" style="width:100%" value="${esc(old)}" maxlength="80"><small>Shown in the sidebar, the client report and exports. Uploads, history and settings stay as they are.</small></div>`,
+      '<button class="btn" data-close>Cancel</button><button class="btn primary" id="rnGo">Save name</button>', true);
+    setTimeout(() => { const el = $('#rnName'); if (el) { el.focus(); el.select(); } }, 30);
+    const go = async () => {
+      const name = $('#rnName').value.trim(); if (!name || name === old) { m.remove(); return; }
+      try {
+        const c = await api('PUT', `/api/clients/${S.client.id}`, { name });
+        Object.assign(S.client, c); const li = S.clients.find((x) => x.id === c.id); if (li) li.name = c.name;
+        m.remove(); renderClientSelect(); render(); toast(`Renamed to "${c.name}"`);
+      } catch (e) { toast(e.message, true); }
+    };
+    $('#rnGo').addEventListener('click', go); $('#rnName').addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
   }
   function newClientModal() {
     const m = modal('New client account', `<div class="field" style="margin-bottom:14px"><label>Client / brand name</label><input class="input" id="ncName" style="width:100%" placeholder="e.g. FlowShot Pickleball" autofocus></div>
@@ -1152,6 +1243,9 @@
     else if (act === 'export-terms') { const ws = XLSX.utils.json_to_sheet(termRows(termsFiltered())); const blob = new Blob([XLSX.utils.sheet_to_csv(ws)], { type: 'text/csv' }); const url = URL.createObjectURL(blob); const l = document.createElement('a'); l.href = url; l.download = `search_terms_${fileSafe(S.client.name)}.csv`; l.click(); URL.revokeObjectURL(url); }
     else if (act === 'print') window.print();
     else if (act === 'new-client') newClientModal();
+    else if (act === 'use-window') applyWindow(+a.dataset.days);
+    else if (act === 'add-brand') addBrandTerm(a.dataset.term);
+    else if (act === 'rename-client') renameClientModal();
     else if (act === 'sel-prio') { S.result.recs.forEach((r) => { r.selected = r.defaultSelected; }); saveDecisions(); rerenderView(); }
     else if (act === 'sel-none') { S.result.recs.forEach((r) => { r.selected = false; }); saveDecisions(); rerenderView(); }
   });
@@ -1196,6 +1290,7 @@
   });
   $('#periodSel').addEventListener('change', async (e) => { $('#content').innerHTML = '<div class="loading-screen"><span class="spin"></span></div>'; await selectPeriod(e.target.value); render(); });
   $('#newClientBtn').addEventListener('click', newClientModal);
+  $('#renameClientBtn').addEventListener('click', renameClientModal);
   $('#uploadSideBtn').addEventListener('click', () => { S.view = 'upload'; render(); });
   $('#dlTopBtn').addEventListener('click', downloadBulk);
   $('#menuBtn').addEventListener('click', () => $('#side').classList.toggle('open'));
