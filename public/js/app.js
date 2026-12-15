@@ -170,7 +170,9 @@
     // summary reports stay one row so that overlapping reports can be subtracted from them (no double counting)
     const pseudo = metas.map((r) => Object.assign({}, r, { rows: r.granularity === 'summary' && r.total ? [{ date: r.start, endDate: r.end, m: mm(r.total) }] : (r.daily || []).map((d) => ({ date: d.date, endDate: d.date, m: mm(d) })) }));
     const c = E.combineReports(pseudo, from, to);
-    c.rows = c.rows.flatMap((r) => { const n = E.daysBetween(r.date, r.endDate || r.date); if (n <= 1) return [r]; const o = []; for (let i = 0; i < n; i++) { const m = {}; Object.keys(r.m).forEach((k) => { m[k] = r.m[k] / n; }); o.push({ date: E.addDays(r.date, i), endDate: E.addDays(r.date, i), m }); } return o; });
+    // a summary report has one total for its whole range: spread it per day for totals, but remember the
+    // range (src) so the timeline shows it as one block instead of inventing identical weeks
+    c.rows = c.rows.flatMap((r) => { const n = E.daysBetween(r.date, r.endDate || r.date); if (n <= 1) return [r]; const o = []; const src = r.date + '|' + r.endDate; for (let i = 0; i < n; i++) { const m = {}; Object.keys(r.m).forEach((k) => { m[k] = r.m[k] / n; }); o.push({ date: E.addDays(r.date, i), endDate: E.addDays(r.date, i), m, src }); } return o; });
     return c;
   }
   function historyTotals(type, from, to) {
@@ -182,12 +184,25 @@
     return { start: l.map((r) => r.start).sort()[0], end: l.map((r) => r.end).sort().pop() };
   }
   const weekStart = (d) => E.addDays(d, -((new Date(d + 'T00:00:00Z').getUTCDay() + 6) % 7));
+  /**
+   * Timeline buckets: one per week where reports have daily rows, and one per summary report range
+   * (a summary report has no weekly breakdown, so its weeks are not split out).
+   * returns [{key, start, end, days, kind: 'week'|'summary', week, m}]
+   */
   function weekly(type) {
     const rg = historyRange(type); if (!rg) return [];
     const map = new Map();
-    historyDaily(type, rg.start, rg.end).rows.forEach((r) => { const w = weekStart(r.date); if (!map.has(w)) map.set(w, E.emptyM()); E.addM(map.get(w), r.m); });
-    return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([week, m]) => ({ week, m: E.derive(m) }));
+    historyDaily(type, rg.start, rg.end).rows.forEach((r) => {
+      const key = r.src ? 'S:' + r.src : 'W:' + weekStart(r.date);
+      if (!map.has(key)) map.set(key, { key, kind: r.src ? 'summary' : 'week', start: r.date, end: r.date, dates: new Set(), m: E.emptyM() });
+      const b = map.get(key); if (r.date < b.start) b.start = r.date; if (r.date > b.end) b.end = r.date; b.dates.add(r.date); E.addM(b.m, r.m);
+    });
+    return [...map.values()].map((b) => { E.derive(b.m); b.days = b.dates.size; delete b.dates; b.week = b.kind === 'week' ? b.key.slice(2) : b.start; return b; })
+      .sort((a, b) => a.start.localeCompare(b.start));
   }
+  const bucketLabel = (b, short) => (b.kind === 'week' ? (short ? fmtDate(b.week) : fmtDateY(b.week)) : `${fmtDate(b.start)} – ${short ? fmtDate(b.end) : fmtDateY(b.end)}`);
+  const perWeek = (b) => (b.kind === 'summary' && b.days > 7 ? 7 / b.days : 1); // summary blocks are charted as a weekly average
+
   const anchorEnd = () => S.period.end || (S.period.st && S.period.st.endDate) || (historyRange('sp') || {}).end || '';
   const winLabel = () => { if (!S.result || S.result.window.mode !== 'window') return ''; const w = S.result.window; return w.custom ? `${fmtDate(w.start)} – ${fmtDateY(w.end)} · ${w.days} days` : `Last ${w.days} days · ${fmtDate(w.start)} – ${fmtDateY(w.end)}`; };
   const winWords = (w) => (w.custom ? `the ${w.days} selected days` : `the last ${w.days} days`);
@@ -518,7 +533,7 @@
       client: S.client.name, period: { start: r.period.start, end: r.period.end, days: r.period.days }, targetAcosPct: r.settings.targetAcos,
       analysisWindow: r.window.mode === 'window' ? { start: r.window.start, end: r.window.end, custom: !!r.window.custom, days: r.window.days, coveredDays: r.window.coveredDays, reports: r.window.reports, note: 'Search-term, target and campaign metrics are from the report history for this window; placements and products are from the bulk file.' } : 'upload period',
       totals: sm(r.total), comparedWith: compareBase() ? { label: compareBase().label, ...sm(E.derive(Object.assign(E.emptyM(), compareBase().m))) } : null, healthScore: r.health,
-      weeklyTimeline: { sponsoredProducts: weekly('sp').slice(-16).map((w) => ({ week: w.week, ...sm(w.m) })), sponsoredBrands: weekly('sb').slice(-16).map((w) => ({ week: w.week, ...sm(w.m) })) },
+      weeklyTimeline: { note: 'Rows with kind "summary" are one total for a whole summary report range (no weekly split).', sponsoredProducts: weekly('sp').slice(-16).map((w) => ({ from: w.start, to: w.end, kind: w.kind, ...sm(w.m) })), sponsoredBrands: weekly('sb').slice(-16).map((w) => ({ from: w.start, to: w.end, kind: w.kind, ...sm(w.m) })) },
       sponsoredBrands: r.sb ? { totals: sm(r.sb.total), newToBrandOrdersPct: +(r.sb.ntbPct * 100).toFixed(1), topOfSearchImpressionSharePct: +(r.sb.tosIS * 100).toFixed(1),
         campaigns: r.sb.campaigns.map((c) => ({ name: c.name, ...sm(c.m), ntbPct: +(c.ntbPct * 100).toFixed(1) })),
         keywords: r.sb.keywords.slice(0, 25).map((k) => ({ keyword: k.keyword, match: k.matchType, campaign: k.campaignName, ...sm(k.m), tosPct: +(k.tosIS * 100).toFixed(1) })) } : null,
@@ -937,21 +952,26 @@
   // ------------------------------------------------------------ TRENDS & HISTORY
   function vTrends() {
     const spW = weekly('sp'); const sbW = weekly('sb'); const rg = historyRange();
-    const weeks = [...new Set(spW.concat(sbW).map((w) => w.week))].sort();
-    const by = (list) => new Map(list.map((w) => [w.week, w.m]));
-    const spM = by(spW); const sbM = by(sbW);
-    const hist = weeks.length ? `<div class="card"><div class="card-h"><h3>Weekly timeline</h3><span class="sub">all uploaded reports · ${fmtDate(rg.start)} – ${fmtDateY(rg.end)} · weeks start Monday</span></div><div class="card-b">
+    const anySum = spW.concat(sbW).some((b) => b.kind === 'summary' && b.days > 7);
+    const onlySum = spW.concat(sbW).length && spW.concat(sbW).every((b) => b.kind === 'summary');
+    const sumNote = anySum ? `<p class="small muted" style="margin:10px 0 0">${icon('info').replace('<svg', '<svg width="13" height="13" style="vertical-align:-2px"')} Paler bars are summary reports: Amazon gives one total for their whole date range, so they are shown as a weekly average. For a real week-by-week view, download search term reports with <b>Time unit: Daily</b>.</p>` : '';
+    const wkTable = (id, list) => table(id, [
+      { k: 'w', label: 'Dates', sv: (b) => b.start, f: (b) => `<b>${b.kind === 'week' ? 'Week of ' + fmtDateY(b.week) : bucketLabel(b)}</b>${b.kind === 'summary' ? `<small class="muted">summary report · ${b.days} days</small>` : b.days < 7 ? `<small class="muted">${b.days} day${b.days === 1 ? '' : 's'} so far</small>` : ''}` },
+      { k: 's', label: 'Spend', n: true, sv: (b) => b.m.spend, f: (b) => money(b.m.spend) }, { k: 'sa', label: 'Sales', n: true, sv: (b) => b.m.sales, f: (b) => money(b.m.sales) },
+      { k: 'a', label: 'ACOS', n: true, sv: (b) => (b.m.sales ? b.m.acos : 1e9), f: (b) => acosHtml(b.m) }, { k: 'o', label: 'Orders', n: true, sv: (b) => b.m.orders, f: (b) => int(b.m.orders) },
+    ], list.slice().reverse(), { maxH: 420 });
+    const hist = spW.length || sbW.length ? `<div class="card"><div class="card-h"><h3>${onlySum ? 'Timeline' : 'Weekly timeline'}</h3><span class="sub">all uploaded reports · ${fmtDate(rg.start)} – ${fmtDateY(rg.end)}${onlySum ? '' : ' · weeks start Monday'}</span></div><div class="card-b">
         <div class="grid ${sbW.length ? 'g-2' : ''}" style="gap:20px">
           <div><div class="tl-h"><b>Sponsored Products</b>${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="chart-wrap sm"><canvas id="chTlSp"></canvas></div></div>
           ${sbW.length ? `<div><div class="tl-h"><b>Sponsored Brands</b>${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="chart-wrap sm"><canvas id="chTlSb"></canvas></div></div>` : ''}
         </div>
-        <div class="tl-h" style="margin-top:18px"><b>ACOS by week</b>${legend([['Sponsored Products', cssVar('--series-7')]].concat(sbW.length ? [['Sponsored Brands', cssVar('--series-3')]] : []).concat([['Target', cssVar('--text-3')]]))}</div><div class="chart-wrap sm"><canvas id="chTlAcos"></canvas></div>
+        <div class="tl-h" style="margin-top:18px"><b>ACOS over time</b>${legend([['Sponsored Products', cssVar('--series-7')]].concat(sbW.length ? [['Sponsored Brands', cssVar('--series-3')]] : []).concat([['Target', cssVar('--text-3')]]))}</div><div class="chart-wrap sm"><canvas id="chTlAcos"></canvas></div>
+        ${sumNote}
       </div></div>
-      <div class="card mt"><div class="card-h"><h3>Week by week</h3></div><div class="card-b" style="padding:12px 0 0">${table('weeks', [
-        { k: 'w', label: 'Week of', sv: (w) => w, f: (w) => `<b>${fmtDateY(w)}</b>` },
-        { k: 'ss', label: 'SP spend', n: true, f: (w) => (spM.get(w) ? money(spM.get(w).spend) : '—') }, { k: 'sa', label: 'SP sales', n: true, f: (w) => (spM.get(w) ? money(spM.get(w).sales) : '—') }, { k: 'sc', label: 'SP ACOS', n: true, f: (w) => (spM.get(w) ? acosHtml(spM.get(w)) : '—') },
-        { k: 'so', label: 'SP orders', n: true, f: (w) => (spM.get(w) ? int(spM.get(w).orders) : '—') },
-      ].concat(sbW.length ? [{ k: 'bs', label: 'SB spend', n: true, f: (w) => (sbM.get(w) ? money(sbM.get(w).spend) : '—') }, { k: 'ba', label: 'SB sales', n: true, f: (w) => (sbM.get(w) ? money(sbM.get(w).sales) : '—') }, { k: 'bc', label: 'SB ACOS', n: true, f: (w) => (sbM.get(w) ? acosHtml(sbM.get(w)) : '—') }] : []), weeks.slice().reverse(), { maxH: 420 })}</div></div>` : '';
+      <div class="grid ${sbW.length && spW.length ? 'g-2' : ''} mt">
+        ${spW.length ? `<div class="card"><div class="card-h"><h3>Sponsored Products ${onlySum ? 'by report' : 'week by week'}</h3></div><div class="card-b" style="padding:12px 0 0">${wkTable('weeksSp', spW)}</div></div>` : ''}
+        ${sbW.length ? `<div class="card"><div class="card-h"><h3>Sponsored Brands ${sbW.every((b) => b.kind === 'summary') ? 'by report' : 'week by week'}</h3></div><div class="card-b" style="padding:12px 0 0">${wkTable('weeksSb', sbW)}</div></div>` : ''}
+      </div>` : '';
     if (!S.period) return hist;
     const ps = S.periods.filter((p) => p.summary).slice().reverse();
     const cols = [
@@ -974,16 +994,24 @@
     const money$ = { callbacks: { label: (c) => ` ${c.dataset.label}: ${money(c.parsed.y)}` } };
     const tgt = (S.client.settings && S.client.settings.targetAcos) || E.DEFAULT_SETTINGS.targetAcos;
     const spW = weekly('sp'); const sbW = weekly('sb');
-    const weeks = [...new Set(spW.concat(sbW).map((w) => w.week))].sort();
-    if (weeks.length) {
-      const lab = weeks.map((w) => fmtDate(w));
-      const series = (list) => { const mp = new Map(list.map((w) => [w.week, w.m])); return weeks.map((w) => mp.get(w) || null); };
-      const sp = series(spW); const sb = series(sbW);
-      const bars = (id, ms) => { const b = chartBase(); mkChart(id, { type: 'bar', data: { labels: lab, datasets: [barDs('Sales', ms.map((m) => (m ? +m.sales.toFixed(2) : null)), cssVar('--series-1'), { borderWidth: { top: 2 } }), barDs('Spend', ms.map((m) => (m ? +m.spend.toFixed(2) : null)), cssVar('--series-2'), { borderWidth: { top: 2 } })] }, options: Object.assign(b, { plugins: Object.assign(b.plugins, { tooltip: Object.assign(b.plugins.tooltip, money$) }), scales: Object.assign(b.scales, { y: Object.assign(b.scales.y, { ticks: { callback: (v) => moneyTick(v) } }) }) }) }); };
-      bars('chTlSp', sp); if (sbW.length) bars('chTlSb', sb);
-      const acos = (ms) => ms.map((m) => (m && m.sales ? +(m.acos * 100).toFixed(1) : null));
+    // canvas cannot read color-mix(): turn the hex series colour into rgba
+    const pale = (c) => { const h = String(c).trim().replace('#', ''); if (!/^[0-9a-f]{6}$/i.test(h)) return c; return `rgba(${parseInt(h.slice(0, 2), 16)},${parseInt(h.slice(2, 4), 16)},${parseInt(h.slice(4, 6), 16)},0.38)`; };
+    const bars = (id, list) => {
+      const b = chartBase(); const k = list.map(perWeek);
+      const col = (c) => list.map((x) => (x.kind === 'summary' && x.days > 7 ? pale(c) : c));
+      const tip = { callbacks: { title: (it) => { const x = list[it[0].dataIndex]; return x.kind === 'week' ? 'Week of ' + fmtDateY(x.week) : `${bucketLabel(x)} (summary report)`; },
+        label: (c) => { const x = list[c.dataIndex]; return ` ${c.dataset.label}: ${money(c.parsed.y)}${x.kind === 'summary' && x.days > 7 ? ` per week (${money(c.dataset.label === 'Sales' ? x.m.sales : x.m.spend)} in ${x.days} days)` : ''}`; } } };
+      mkChart(id, { type: 'bar', data: { labels: list.map((x) => bucketLabel(x, true)), datasets: [barDs('Sales', list.map((x, i) => +(x.m.sales * k[i]).toFixed(2)), cssVar('--series-1'), { backgroundColor: col(cssVar('--series-1')), borderWidth: { top: 2 } }), barDs('Spend', list.map((x, i) => +(x.m.spend * k[i]).toFixed(2)), cssVar('--series-2'), { backgroundColor: col(cssVar('--series-2')), borderWidth: { top: 2 } })] },
+        options: Object.assign(b, { plugins: Object.assign(b.plugins, { tooltip: Object.assign(b.plugins.tooltip, tip) }), scales: Object.assign(b.scales, { y: Object.assign(b.scales.y, { ticks: { callback: (v) => moneyTick(v) } }) }) }) });
+    };
+    if (spW.length) bars('chTlSp', spW); if (sbW.length) bars('chTlSb', sbW);
+    const pos = (x) => (x.kind === 'week' ? x.week : x.start); // same x position as the bars above
+    const starts = [...new Set(spW.concat(sbW).map(pos))].sort();
+    if (starts.length) {
+      const at = (list) => { const mp = new Map(list.map((x) => [pos(x), x.m])); return starts.map((d) => { const m = mp.get(d); return m && m.sales ? +(m.acos * 100).toFixed(1) : null; }); };
       const b = chartBase();
-      mkChart('chTlAcos', { type: 'line', data: { labels: lab, datasets: [lineDs('Sponsored Products', acos(sp), cssVar('--series-7'), { pointRadius: 3, spanGaps: true })].concat(sbW.length ? [lineDs('Sponsored Brands', acos(sb), cssVar('--series-3'), { pointRadius: 3, spanGaps: true })] : []).concat([lineDs('Target', weeks.map(() => tgt), cssVar('--text-3'), { borderWidth: 1.5, pointHoverRadius: 0, borderDash: [4, 4] })]) },
+      const lbl = (d) => { const x = spW.concat(sbW).find((y) => pos(y) === d); return x ? bucketLabel(x, true) : fmtDate(d); };
+      mkChart('chTlAcos', { type: 'line', data: { labels: starts.map(lbl), datasets: (spW.length ? [lineDs('Sponsored Products', at(spW), cssVar('--series-7'), { pointRadius: 3, spanGaps: true, tension: 0 })] : []).concat(sbW.length ? [lineDs('Sponsored Brands', at(sbW), cssVar('--series-3'), { pointRadius: 3, spanGaps: true, tension: 0 })] : []).concat([lineDs('Target', starts.map(() => tgt), cssVar('--text-3'), { borderWidth: 1.5, pointHoverRadius: 0, borderDash: [4, 4] })]) },
         options: Object.assign(b, { plugins: Object.assign(b.plugins, { tooltip: Object.assign(b.plugins.tooltip, { callbacks: { label: (c) => ` ${c.dataset.label}: ${c.parsed.y === null ? '—' : c.parsed.y + '%'}` } }) }), scales: Object.assign(b.scales, { y: Object.assign(b.scales.y, { ticks: { callback: (v) => v + '%' } }) }) }) });
     }
     if (!S.period) return;
