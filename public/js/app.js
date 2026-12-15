@@ -259,7 +259,7 @@
       ['Ad spend', moneyK(m.spend), delta(m.spend, p && p.spend, null), 'var(--series-2)'],
       ['Ad sales', moneyK(m.sales), delta(m.sales, p && p.sales, true), 'var(--series-1)'],
       ['ACOS', pct(m.acos), delta(m.acos, p && p.acos, false), null, `<div class="target-bar" title="Target ${r.settings.targetAcos}%"><span style="width:${acosW}%;background:${acosColor}"></span><b style="left:50%"></b></div>`, `target ${r.settings.targetAcos}%`],
-      ['ROAS', m.roas.toFixed(2) + '×', delta(m.roas, p && p.roas, true)],
+      ['ROAS', m.roas.toFixed(2) + 'x', delta(m.roas, p && p.roas, true)],
       ['Orders', int(m.orders), delta(m.orders, p && p.orders, true), null, '', `${int(m.units)} units`],
       ['Avg. CPC', money(m.cpc), delta(m.cpc, p && p.cpc, false), null, '', `${int(m.clicks)} clicks`],
       ['CTR', pct(m.ctr, 2), delta(m.ctr, p && p.ctr, true), null, '', `${int(m.impressions)} impr.`],
@@ -323,7 +323,7 @@
     const cnt = (c) => sel.filter((x) => x.category === c).length;
     const best = r.campaigns.filter((c) => c.m.orders).sort((a, b) => a.m.acos - b.m.acos)[0];
     const lines = [];
-    lines.push(`Over ${r.period.days} days, ${money(m.spend)} in ad spend generated ${money(m.sales)} in sales from ${int(m.orders)} orders: a ${pct(m.acos)} ACOS (${m.roas.toFixed(2)}× ROAS) against a ${r.settings.targetAcos}% target.`);
+    lines.push(`Over ${r.period.days} days, ${money(m.spend)} in ad spend generated ${money(m.sales)} in sales from ${int(m.orders)} orders: a ${pct(m.acos)} ACOS (${m.roas.toFixed(2)}x ROAS) against a ${r.settings.targetAcos}% target.`);
     if (S.prev && S.prev.summary) { const p = S.prev.summary; lines.push(`Compared with the previous period, sales are ${m.sales >= p.sales ? 'up' : 'down'} ${pct(Math.abs(m.sales - p.sales) / (p.sales || 1), 0)} and ACOS moved from ${pct(p.acos)} to ${pct(m.acos)}.`); }
     if (best) lines.push(`${best.name} is the strongest campaign at ${pct(best.m.acos)} ACOS.`);
     lines.push('');
@@ -635,7 +635,7 @@
       { k: 'be', label: 'Max CPC at target', n: true, sv: (p) => p.breakEvenCpc, f: (p) => (p.m.orders ? `<b>${money(p.breakEvenCpc)}</b>` : '—') },
       { k: 'st', label: 'Economics', f: (p) => (!p.m.orders ? (p.m.spend > 0 ? '<span class="tag warn">No orders yet</span>' : '<span class="muted">—</span>') : p.m.cpc > p.breakEvenCpc * 1.2 ? `<span class="tag crit">${icon('alert')}CPC ${money(p.m.cpc - p.breakEvenCpc)} too high</span>` : p.m.cpc < p.breakEvenCpc * 0.8 ? '<span class="tag good">Room to scale</span>' : '<span class="tag info">On target</span>') },
     ];
-    return `<div class="card"><div class="card-h"><h3>Advertised products</h3><span class="sub">"Max CPC at target" = AOV × target ACOS × conversion rate: the most a click can cost while staying at ${r.settings.targetAcos}% ACOS.</span></div><div class="card-b" style="padding:12px 0 0">${table('prods', cols, r.products, { sortKey: 's' })}</div></div>
+    return `<div class="card"><div class="card-h"><h3>Advertised products</h3><span class="sub">"Max CPC at target" = AOV x target ACOS x conversion rate: the most a click can cost while staying at ${r.settings.targetAcos}% ACOS.</span></div><div class="card-b" style="padding:12px 0 0">${table('prods', cols, r.products, { sortKey: 's' })}</div></div>
       <div class="card mt"><div class="card-h"><h3>Spend vs sales by product</h3><span class="spacer"></span>${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="card-b"><div class="chart-wrap"><canvas id="chProd"></canvas></div></div></div>`;
   }
   function pProducts() {
@@ -693,8 +693,8 @@
     ].filter(([k]) => cnt(k));
     return `<div class="toolbar no-print"><span class="muted small">A client-ready summary of this period. Use Print to save it as a PDF.</span><span class="spacer"></span><button class="btn" data-act="export-plan">${icon('file')} Export plan (.xlsx)</button><button class="btn primary" data-act="print">${icon('print')} Print / Save PDF</button></div>
     <div class="report">
-      <div class="report-head"><div class="brand-mark" style="width:48px;height:48px;border-radius:13px"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="width:26px;height:26px"><path d="M7 20V5h6.5a4.5 4.5 0 0 1 0 9H7"/><circle cx="17.5" cy="19" r="1.6" fill="#fff" stroke="none"/></svg></div>
-        <div style="position:relative;z-index:1"><h2>${esc(S.client.name)}: Advertising Performance Review</h2><p>Sponsored Products · ${esc(periodLabel(S.period))} · Prepared by PrimeAMZ</p></div></div>
+      <div class="report-head"><img src="/img/logo-white.png" alt="PRIME AMZ" style="height:58px;width:auto;position:relative;z-index:1"><span style="width:1px;align-self:stretch;background:rgba(255,255,255,.25);position:relative;z-index:1"></span>
+        <div style="position:relative;z-index:1"><h2>${esc(S.client.name)}: Advertising Performance Review</h2><p>Sponsored Products · ${esc(periodLabel(S.period))} · Prepared by PRIME AMZ · Ads Intelligence</p></div></div>
       <div class="report-body">
         <h3>Performance at a glance</h3>
         ${kpiTiles(r, S.prev)}
@@ -785,9 +785,9 @@
     ['minBid', 'Minimum bid', '$', 'Bids never go below this.'], ['maxBid', 'Maximum bid', '$', 'Bids never go above this.'],
     ['maxBidUp', 'Max bid increase per cycle', '%', 'Caps each raise, so changes stay gradual.'], ['maxBidDown', 'Max bid decrease per cycle', '%', 'Caps each cut.'],
     ['negMinClicks', 'Negative: minimum clicks', '', 'A search term needs at least this many clicks with no order before it is negated.'],
-    ['negCpaMultiple', 'Negative: spend threshold', '× CPA', 'Also needs spend ≥ this × target cost per order (AOV × target ACOS).'],
+    ['negCpaMultiple', 'Negative: spend threshold', 'x CPA', 'Also needs spend ≥ this x target cost per order (AOV x target ACOS).'],
     ['harvestMinOrders', 'Harvest: minimum orders', '', 'Orders a search term needs before it moves into a manual Exact campaign.'],
-    ['harvestMaxAcosMultiple', 'Harvest: max ACOS', '× target', 'Only harvest terms with ACOS at or below this multiple of target.'],
+    ['harvestMaxAcosMultiple', 'Harvest: max ACOS', 'x target', 'Only harvest terms with ACOS at or below this multiple of target.'],
     ['harvestBudget', 'New campaign daily budget', '$', 'Budget for each new harvest campaign.'],
     ['lowImpressions', 'Low-visibility threshold', 'impr.', 'Targets under this many impressions per period get a small bid raise.'],
     ['budgetCapUtil', 'Budget-capped at', '%', 'Average daily spend ÷ budget at or above this counts as budget-capped.'],

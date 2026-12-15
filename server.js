@@ -89,6 +89,7 @@ app.get('/healthz', (req, res) => res.json({ ok: true }));
 // public assets needed by the login page
 app.use('/css', express.static(path.join(__dirname, 'public', 'css')));
 app.use('/img', express.static(path.join(__dirname, 'public', 'img')));
+app.use('/fonts', express.static(path.join(__dirname, 'public', 'fonts'), { maxAge: '30d' }));
 
 app.use((req, res, next) => {
   const s = verify(cookies(req).pamz_session);

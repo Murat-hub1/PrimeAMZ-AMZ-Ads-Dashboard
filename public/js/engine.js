@@ -402,7 +402,7 @@
         target: t.term, targetType: asin ? 'Negative ASIN' : 'Negative Exact',
         current: null, proposed: asin ? 'Negative ASIN' : 'Negative Exact', unit: '', field: 'Match Type',
         action: asin ? 'Add negative ASIN target' : 'Add negative exact keyword',
-        reason: `${t.m.clicks} clicks and ${fmt$(t.m.spend)} spent with no orders. That is ${(t.m.spend / cpa).toFixed(1)}× the spend one sale is allowed at ${S.targetAcos}% ACOS (${fmt$(cpa)}).`,
+        reason: `${t.m.clicks} clicks and ${fmt$(t.m.spend)} spent with no orders. That is ${(t.m.spend / cpa).toFixed(1)}x the spend one sale is allowed at ${S.targetAcos}% ACOS (${fmt$(cpa)}).`,
         impact: { type: 'savings', value: t.m.spend * (days ? 14 / Math.max(days, 1) * (S.lookbackPeriods > 1 ? 1 / S.lookbackPeriods : 1) : 1) },
         m: t.m,
       });
@@ -455,7 +455,7 @@
         if (severity >= 3 && m.clicks >= 20) {
           add({ category: 'bid', priority: 'high', campaignName: c.name, adGroupName: t.adGroupName, campaignId: t.campaignId, adGroupId: t.adGroupId, entityRef: t,
             target: t.text, targetType: t.kind === 'keyword' ? `Keyword (${t.matchType})` : 'Auto target', current: 'enabled', proposed: 'paused', unit: '', field: 'State',
-            action: 'Pause target', reason: `${m.clicks} clicks and ${fmt$(m.spend)} spent with 0 orders (${severity.toFixed(1)}× allowed cost per sale).`, impact: { type: 'savings', value: m.spend }, m });
+            action: 'Pause target', reason: `${m.clicks} clicks and ${fmt$(m.spend)} spent with 0 orders (${severity.toFixed(1)}x allowed cost per sale).`, impact: { type: 'savings', value: m.spend }, m });
           return;
         }
         nb = cur * (1 - (severity >= 2 ? S.maxBidDown : Math.min(S.maxBidDown, 20)) / 100);
@@ -617,7 +617,7 @@
     const out = [];
     const a = total.acos;
     out.push({ kind: a <= T ? 'good' : (a <= T * 1.4 ? 'warning' : 'critical'), title: `Account ACOS ${fmtP(a)} against a ${S.targetAcos}% target`,
-      text: `${fmt$(total.spend)} ad spend produced ${fmt$(total.sales)} in sales (${total.roas.toFixed(2)}× ROAS) over ${days} days.` });
+      text: `${fmt$(total.spend)} ad spend produced ${fmt$(total.sales)} in sales (${total.roas.toFixed(2)}x ROAS) over ${days} days.` });
     const best = campaigns.filter((c) => c.m.orders > 0).sort((x, y) => x.m.acos - y.m.acos)[0];
     if (best) out.push({ kind: 'good', title: `Top performer: ${best.name}`, text: `${fmtP(best.m.acos)} ACOS, ${best.m.orders} orders, ${fmt$(best.m.sales)} in sales. It gets more budget and higher bids.` });
     const excess = (c) => c.m.spend - c.m.sales * T;
