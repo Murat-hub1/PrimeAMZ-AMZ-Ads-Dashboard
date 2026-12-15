@@ -8,6 +8,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const zlib = require('zlib');
+const ENGINE = require('./public/js/engine.js');
 
 const PORT = process.env.PORT || 3000;
 const APP_USERNAME = (process.env.APP_USERNAME || 'primeamz').toLowerCase();
@@ -116,10 +117,11 @@ app.use(express.static(path.join(__dirname, 'public'), { index: 'index.html', ma
 app.use('/api', express.json({ limit: '80mb' }));
 const clientsFile = path.join(DATA_DIR, 'clients.json');
 const periodDir = (cid) => path.join(DATA_DIR, 'periods', cid);
+const reportDir = (cid) => path.join(DATA_DIR, 'reports', cid);
 const validId = (s) => /^[a-z0-9-]{4,64}$/i.test(String(s || ''));
 const newId = () => crypto.randomBytes(8).toString('hex');
 
-async function ensureDirs() { await fsp.mkdir(path.join(DATA_DIR, 'periods'), { recursive: true }); }
+async function ensureDirs() { await fsp.mkdir(path.join(DATA_DIR, 'periods'), { recursive: true }); await fsp.mkdir(path.join(DATA_DIR, 'reports'), { recursive: true }); }
 async function readClients() { try { return JSON.parse(await fsp.readFile(clientsFile, 'utf8')); } catch { return []; } }
 async function writeJsonAtomic(file, data, gz) {
   const tmp = file + '.' + process.pid + '.tmp';
@@ -158,6 +160,7 @@ app.delete('/api/clients/:cid', adminOnly, wrap(async (req, res) => {
   const list = await readClients(); const i = list.findIndex((x) => x.id === req.params.cid); if (i < 0) throw notFound();
   list.splice(i, 1); await writeClients(list);
   await fsp.rm(periodDir(req.params.cid), { recursive: true, force: true });
+  await fsp.rm(reportDir(req.params.cid), { recursive: true, force: true });
   res.json({ ok: true });
 }));
 
@@ -194,6 +197,11 @@ app.post('/api/clients/:cid/periods', adminOnly, wrap(async (req, res) => {
     files: b.files || {}, bulk: b.bulk, st: b.st || null, summary: b.summary || null, decisions: {}, ai: null };
   await fsp.mkdir(periodDir(req.params.cid), { recursive: true });
   await writePeriod(req.params.cid, p); await updateIndex(req.params.cid, p);
+  // the period's reports also go into the client's report history
+  await lock(req.params.cid, async () => {
+  if (p.st && p.st.rows && p.st.startDate) await addReport(req.params.cid, { type: 'sp', fileName: p.files.st || p.st.fileName, start: p.st.startDate, end: p.st.endDate, currency: p.st.currency, rows: p.st.rows, periodId: p.id, uploadedAt: p.uploadedAt });
+  if (b.sb && Array.isArray(b.sb.rows) && b.sb.startDate) await addReport(req.params.cid, { type: 'sb', fileName: b.sb.fileName, start: b.sb.startDate, end: b.sb.endDate, currency: b.sb.currency, rows: b.sb.rows, periodId: p.id, uploadedAt: p.uploadedAt });
+  });
   res.json(meta(p));
 }));
 app.patch('/api/clients/:cid/periods/:pid', adminOnly, wrap(async (req, res) => {
@@ -207,6 +215,89 @@ app.delete('/api/clients/:cid/periods/:pid', adminOnly, wrap(async (req, res) =>
   if (!validId(req.params.cid) || !validId(req.params.pid)) throw notFound();
   await fsp.rm(path.join(periodDir(req.params.cid), req.params.pid + '.json.gz'), { force: true });
   await updateIndex(req.params.cid, req.params.pid, true);
+  // reports that came in with this period go too
+  await lock(req.params.cid, async () => {
+    const idx = await readReportIndex(req.params.cid);
+    for (const r of idx.reports.filter((x) => x.periodId === req.params.pid)) await removeReport(req.params.cid, r.id);
+  });
+  res.json({ ok: true });
+}));
+
+// ---------------------------------------------------------------- report history
+// Per client: SP search term and SB reports by date, uploaded with a period or on their own.
+// Used for the 7/14/30/60/90-day analysis windows and the timeline.
+const REPORT_TYPES = ['sp', 'sb'];
+// one writer at a time per client, so parallel uploads can't lose index entries
+const locks = new Map();
+function lock(cid, fn) { const prev = locks.get(cid) || Promise.resolve(); const run = prev.then(fn, fn); locks.set(cid, run.catch(() => {})); return run; }
+const reportIndexFile = (cid) => path.join(reportDir(cid), 'index.json');
+async function readReportIndex(cid) { try { return JSON.parse(await fsp.readFile(reportIndexFile(cid), 'utf8')); } catch { return { migrated: false, reports: [] }; } }
+const writeReportIndex = (cid, idx) => writeJsonAtomic(reportIndexFile(cid), idx);
+const cleanRows = (rows) => rows.filter((r) => r && r.m && typeof r.m === 'object').map((r) => {
+  const o = { date: String(r.date || '').slice(0, 10), endDate: String(r.endDate || '').slice(0, 10), campaignName: String(r.campaignName || ''), adGroupName: String(r.adGroupName || ''),
+    targeting: String(r.targeting || ''), matchType: String(r.matchType || '-'), term: String(r.term || ''),
+    m: { impressions: +r.m.impressions || 0, clicks: +r.m.clicks || 0, spend: +r.m.spend || 0, sales: +r.m.sales || 0, orders: +r.m.orders || 0, units: +r.m.units || 0 } };
+  if (r.campaignId) o.campaignId = String(r.campaignId); if (r.adGroupId) o.adGroupId = String(r.adGroupId);
+  if (r.x && typeof r.x === 'object') o.x = { ntbOrders: +r.x.ntbOrders || 0, ntbSales: +r.x.ntbSales || 0, dpv: +r.x.dpv || 0, tosW: +r.x.tosW || 0 };
+  return o;
+});
+const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || ''));
+async function addReport(cid, r, idx) {
+  const own = !idx; if (own) idx = await readReportIndex(cid);
+  const rows = cleanRows(r.rows || []);
+  const sum = ENGINE.reportSummary(rows);
+  const m = { id: newId(), type: r.type, fileName: String(r.fileName || '').slice(0, 160), start: r.start, end: r.end, days: ENGINE.daysBetween(r.start, r.end), currency: String(r.currency || '').slice(0, 8),
+    rows: rows.length, uploadedAt: r.uploadedAt || new Date().toISOString(), periodId: r.periodId || null, total: sum.total, daily: sum.daily };
+  await fsp.mkdir(reportDir(cid), { recursive: true });
+  await writeJsonAtomic(path.join(reportDir(cid), m.id + '.json.gz'), { id: m.id, rows }, true);
+  idx.reports.push(m); if (own) await writeReportIndex(cid, idx);
+  return m;
+}
+async function removeReport(cid, rid) {
+  const idx = await readReportIndex(cid);
+  idx.reports = idx.reports.filter((x) => x.id !== rid); await writeReportIndex(cid, idx);
+  await fsp.rm(path.join(reportDir(cid), rid + '.json.gz'), { force: true });
+}
+// periods uploaded before the report history existed: copy their dated search term reports in once
+async function migrateReports(cid, idx) {
+  if (idx.migrated) return idx;
+  let files = []; try { files = await fsp.readdir(periodDir(cid)); } catch { /* none */ }
+  for (const f of files.filter((x) => x.endsWith('.json.gz'))) {
+    try {
+      const p = await readPeriod(cid, f.replace('.json.gz', ''));
+      if (p.st && p.st.rows && isDate(p.st.startDate) && !idx.reports.some((r) => r.periodId === p.id)) await addReport(cid, { type: 'sp', fileName: (p.files && p.files.st) || '', start: p.st.startDate, end: p.st.endDate, currency: p.st.currency, rows: p.st.rows, periodId: p.id, uploadedAt: p.uploadedAt }, idx);
+    } catch (e) { console.error('report migration', cid, f, e.message); }
+  }
+  idx.migrated = true; await fsp.mkdir(reportDir(cid), { recursive: true }); await writeReportIndex(cid, idx);
+  return idx;
+}
+app.get('/api/clients/:cid/reports', wrap(async (req, res) => {
+  if (!validId(req.params.cid)) throw notFound();
+  const list = await readClients(); if (!list.find((x) => x.id === req.params.cid)) throw notFound('Client not found');
+  const idx = await lock(req.params.cid, async () => migrateReports(req.params.cid, await readReportIndex(req.params.cid)));
+  res.json(idx.reports.slice().sort((a, b) => String(b.end).localeCompare(String(a.end)) || String(b.uploadedAt).localeCompare(String(a.uploadedAt))));
+}));
+app.get('/api/clients/:cid/reports/:rid', wrap(async (req, res) => {
+  if (!validId(req.params.cid) || !validId(req.params.rid)) throw notFound();
+  try { res.json(JSON.parse(zlib.gunzipSync(await fsp.readFile(path.join(reportDir(req.params.cid), req.params.rid + '.json.gz'))).toString())); } catch { throw notFound('Report not found'); }
+}));
+app.post('/api/clients/:cid/reports', adminOnly, wrap(async (req, res) => {
+  if (!validId(req.params.cid)) throw notFound();
+  const list = await readClients(); if (!list.find((x) => x.id === req.params.cid)) throw notFound('Client not found');
+  const b = req.body || {};
+  if (!REPORT_TYPES.includes(b.type)) throw Object.assign(new Error('Report type must be sp or sb'), { status: 400 });
+  if (!isDate(b.start) || !isDate(b.end) || b.start > b.end) throw Object.assign(new Error('The report needs a start and end date'), { status: 400 });
+  if (!Array.isArray(b.rows) || !b.rows.length) throw Object.assign(new Error('The report has no rows'), { status: 400 });
+  const m = await lock(req.params.cid, async () => {
+    const idx = await migrateReports(req.params.cid, await readReportIndex(req.params.cid));
+    const r = await addReport(req.params.cid, { type: b.type, fileName: b.fileName, start: b.start, end: b.end, currency: b.currency, rows: b.rows }, idx);
+    await writeReportIndex(req.params.cid, idx); return r;
+  });
+  res.json(m);
+}));
+app.delete('/api/clients/:cid/reports/:rid', adminOnly, wrap(async (req, res) => {
+  if (!validId(req.params.cid) || !validId(req.params.rid)) throw notFound();
+  await lock(req.params.cid, () => removeReport(req.params.cid, req.params.rid));
   res.json({ ok: true });
 }));
 
@@ -215,8 +306,8 @@ app.post('/api/ai', adminOnly, wrap(async (req, res) => {
   if (!OPENAI_API_KEY) throw Object.assign(new Error('OPENAI_API_KEY is not configured on the server'), { status: 400 });
   const { context, mode } = req.body || {};
   const sys = mode === 'client'
-    ? 'You are a senior Amazon PPC strategist at PrimeAMZ, an Amazon advertising agency. Write a polished, client-facing executive summary of this bi-weekly Sponsored Products review. Plain, confident business English. Structure: a 2-sentence headline, then "What happened" (3-4 bullets with numbers), "What we are changing" (3-5 bullets tied to the action plan), and "What to expect next cycle" (2 bullets). Use only numbers from the data. No markdown tables, no emojis, under 280 words.'
-    : 'You are a senior Amazon PPC strategist. Review the account data and give the account manager a sharp internal diagnosis: the 5 most important problems or opportunities, ranked, each with the specific evidence from the data and the concrete action to take in Amazon Ads. Flag any recommendation in the action plan you would NOT apply, and why. Use only numbers from the data. Under 350 words, bullets.';
+    ? 'You are a senior Amazon PPC strategist at PrimeAMZ, an Amazon advertising agency. Write a polished, client-facing executive summary of this Amazon Ads review (Sponsored Products, plus Sponsored Brands when that data is present). Plain, confident business English. Structure: a 2-sentence headline, then "What happened" (3-5 bullets with numbers; use weeklyTimeline to describe the direction of travel over recent weeks when it has 3 or more weeks), "What we are changing" (3-5 bullets tied to the action plan), and "What to expect next cycle" (2 bullets). Use only numbers from the data. No markdown tables, no emojis, under 300 words.'
+    : 'You are a senior Amazon PPC strategist. Review the account data and give the account manager a sharp internal diagnosis: the 5 most important problems or opportunities, ranked, each with the specific evidence from the data and the concrete action to take in Amazon Ads. Use weeklyTimeline to separate lasting trends from one-off weeks, and say where the analysis window looks too short or has missing days to trust a change. Cover Sponsored Brands (new-to-brand share, top-of-search share, keyword ACOS) when present. Flag any recommendation in the action plan you would NOT apply, and why. Use only numbers from the data. Under 380 words, bullets.';
   const r = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${OPENAI_API_KEY}` },

@@ -36,6 +36,8 @@
     eye: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>',
     print: '<path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>',
     up: '<path d="M12 19V5M5 12l7-7 7 7"/>', down: '<path d="M12 5v14M19 12l-7 7-7-7"/>',
+    brands: '<path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
+    calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
     trash: '<path d="M3 6h18M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
   };
   const icon = (n, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[n] || ''}</svg>`;
@@ -44,7 +46,10 @@
     bid: { label: 'Bid changes', icon: 'bid' }, harvest: { label: 'Keyword harvest', icon: 'harvest' }, negative: { label: 'Negatives', icon: 'negative' },
     placement: { label: 'Placements', icon: 'placements' }, budget: { label: 'Budgets', icon: 'budget' }, productAd: { label: 'Product ads', icon: 'products' },
     strategy: { label: 'Bid strategy', icon: 'strategy' }, ngram: { label: 'N-gram negatives', icon: 'ngrams' },
+    sbBid: { label: 'SB bids', icon: 'brands' }, sbPause: { label: 'SB pauses', icon: 'brands' }, sbNegative: { label: 'SB negatives', icon: 'negative' },
   };
+  const WINDOWS = [[0, 'Upload period'], [7, 'Last 7 days'], [14, 'Last 14 days'], [30, 'Last 30 days'], [60, 'Last 60 days'], [90, 'Last 90 days']];
+  const REPORT_LABEL = { sp: 'SP search terms', sb: 'Sponsored Brands' };
   const VIEWS = [
     { sec: 'Analyze' },
     { id: 'overview', label: 'Overview', icon: 'overview' },
@@ -54,7 +59,8 @@
     { id: 'ngrams', label: 'N-Gram Analysis', icon: 'ngrams' },
     { id: 'placements', label: 'Placements', icon: 'placements' },
     { id: 'products', label: 'Products', icon: 'products' },
-    { id: 'trends', label: 'Trends', icon: 'trends' },
+    { id: 'brands', label: 'Sponsored Brands', icon: 'brands' },
+    { id: 'trends', label: 'Trends & History', icon: 'trends' },
     { sec: 'Share' },
     { id: 'report', label: 'Client Report', icon: 'report' },
     { sec: 'Manage', admin: true },
@@ -63,7 +69,7 @@
   ];
 
   // ------------------------------------------------------------ state
-  const S = { me: null, clients: [], client: null, periods: [], period: null, result: null, prev: null, view: 'overview', charts: [], tables: {}, ui: { cat: 'all', prio: 'all', q: '', selOnly: false, termTab: 'all', termCamp: '', termQ: '', ngramN: 2, ngramQ: '' }, upload: {} };
+  const S = { me: null, clients: [], client: null, periods: [], period: null, result: null, prev: null, prevWin: null, reports: [], repCache: {}, winDays: 0, winNote: '', view: 'overview', charts: [], tables: {}, ui: { cat: 'all', prio: 'all', q: '', selOnly: false, termTab: 'all', termCamp: '', termQ: '', ngramN: 2, ngramQ: '', sbTab: 'keywords' }, upload: { mode: 'full', staged: [] } };
   const isAdmin = () => S.me && S.me.role === 'admin';
 
   // ------------------------------------------------------------ api
@@ -121,11 +127,13 @@
   }
   async function selectClient(id) {
     S.client = S.clients.find((c) => c.id === id) || null;
-    S.periods = []; S.period = null; S.result = null; S.prev = null;
+    S.periods = []; S.period = null; S.result = null; S.prev = null; S.prevWin = null; S.reports = []; S.repCache = {};
+    if (!S.client || S.upload.clientId !== S.client.id) S.upload = { mode: 'full', staged: [], clientId: S.client && S.client.id };
     renderClientSelect();
     if (!S.client) { renderPeriodSelect(); return; }
     localStorage.setItem('pamz-client', S.client.id);
-    S.periods = await api('GET', `/api/clients/${S.client.id}/periods`);
+    S.winDays = +((S.client.settings || {}).analysisDays) || 0;
+    [S.periods, S.reports] = await Promise.all([api('GET', `/api/clients/${S.client.id}/periods`), api('GET', `/api/clients/${S.client.id}/reports`).catch(() => [])]);
     renderPeriodSelect();
     if (S.periods.length) await selectPeriod(S.periods[0].id);
   }
@@ -133,6 +141,9 @@
     const sel = $('#periodSel');
     sel.innerHTML = S.periods.length ? S.periods.map((p) => `<option value="${p.id}" ${S.period && p.id === S.period.id ? 'selected' : ''}>${esc(periodLabel(p))}</option>`).join('') : '<option>No data yet</option>';
     sel.disabled = !S.periods.length;
+    const w = $('#winSel');
+    w.innerHTML = WINDOWS.map(([d, l]) => `<option value="${d}" ${S.winDays === d ? 'selected' : ''}>${l}</option>`).join('');
+    w.disabled = !S.periods.length;
   }
   async function selectPeriod(id) {
     S.period = await api('GET', `/api/clients/${S.client.id}/periods/${id}`);
@@ -141,18 +152,62 @@
     await analyzeCurrent();
     renderPeriodSelect();
   }
+  // ------------------------------------------------------------ report history
+  const overlaps = (r, a, b) => r.start <= b && r.end >= a;
+  async function loadReports(list) {
+    for (const r of list) if (!S.repCache[r.id]) S.repCache[r.id] = (await api('GET', `/api/clients/${S.client.id}/reports/${r.id}`)).rows;
+    return list.map((r) => Object.assign({}, r, { rows: S.repCache[r.id] }));
+  }
+  // Totals for any date range from the stored daily summaries (no row download needed)
+  function historyDaily(type, from, to) {
+    const metas = S.reports.filter((r) => r.type === type && overlaps(r, from, to));
+    const pseudo = metas.map((r) => Object.assign({}, r, { rows: (r.daily || []).map((d) => ({ date: d.date, endDate: d.date, m: { impressions: d.impressions, clicks: d.clicks, spend: d.spend, sales: d.sales, orders: d.orders, units: 0 } })) }));
+    return E.combineReports(pseudo, from, to);
+  }
+  function historyTotals(type, from, to) {
+    const c = historyDaily(type, from, to);
+    return { m: E.derive(c.rows.reduce((a, r) => E.addM(a, r.m), E.emptyM())), coveredDays: c.coveredDays, days: c.days };
+  }
+  function historyRange(type) {
+    const l = S.reports.filter((r) => !type || r.type === type); if (!l.length) return null;
+    return { start: l.map((r) => r.start).sort()[0], end: l.map((r) => r.end).sort().pop() };
+  }
+  const weekStart = (d) => E.addDays(d, -((new Date(d + 'T00:00:00Z').getUTCDay() + 6) % 7));
+  function weekly(type) {
+    const rg = historyRange(type); if (!rg) return [];
+    const map = new Map();
+    historyDaily(type, rg.start, rg.end).rows.forEach((r) => { const w = weekStart(r.date); if (!map.has(w)) map.set(w, E.emptyM()); E.addM(map.get(w), r.m); });
+    return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([week, m]) => ({ week, m: E.derive(m) }));
+  }
+  const anchorEnd = () => S.period.end || (S.period.st && S.period.st.endDate) || (historyRange('sp') || {}).end || '';
+  const winLabel = () => (S.result && S.result.window.mode === 'window' ? `Last ${S.result.window.days} days · ${fmtDate(S.result.window.start)} – ${fmtDateY(S.result.window.end)}` : '');
+
   async function analyzeCurrent() {
     if (!S.period) { S.result = null; return; }
     const settings = Object.assign({}, E.DEFAULT_SETTINGS, S.client.settings || {});
-    let historyST = [];
-    if (settings.lookbackPeriods > 1) {
-      const idx = S.periods.findIndex((p) => p.id === S.period.id);
-      const older = S.periods.slice(idx + 1, idx + settings.lookbackPeriods);
-      for (const p of older) { try { const full = await api('GET', `/api/clients/${S.client.id}/periods/${p.id}`); historyST.push(full.st ? full.st.rows : (full.bulk.embeddedST || [])); } catch { /* skip */ } }
+    const p = S.period; const days = S.winDays; const end = anchorEnd();
+    let st = p.st || null; let sb = null; let win = null; S.prevWin = null; S.winNote = '';
+    const bulkDays = p.start && p.end ? E.daysBetween(p.start, p.end) : (p.st && p.st.startDate ? E.daysBetween(p.st.startDate, p.st.endDate) : 14);
+    let range = [(p.st && p.st.startDate) || p.start, (p.st && p.st.endDate) || p.end];
+    if (days > 0 && end) {
+      const start = E.addDays(end, -(days - 1));
+      const c = E.combineReports(await loadReports(S.reports.filter((r) => r.type === 'sp' && overlaps(r, start, end))), start, end);
+      if (c.rows.length) {
+        st = { source: 'library', rows: c.rows, startDate: start, endDate: end, currency: p.st && p.st.currency };
+        win = { days, start, end, coveredDays: c.coveredDays, reports: c.reports, bulkDays };
+        range = [start, end];
+        const pr = historyTotals('sp', E.addDays(start, -days), E.addDays(start, -1));
+        if (pr.coveredDays >= days * 0.8) S.prevWin = pr;
+      } else S.winNote = `No Sponsored Products search term reports cover ${fmtDate(start)} – ${fmtDateY(end)}. Showing the upload period instead. Add past reports under Upload Data → Past reports.`;
+    } else if (days > 0) S.winNote = 'This period has no end date, so a rolling window cannot be placed. Showing the upload period.';
+    if (range[0] && range[1]) {
+      const metas = S.reports.filter((r) => r.type === 'sb' && overlaps(r, range[0], range[1]));
+      if (metas.length) { const c = E.combineReports(await loadReports(metas), range[0], range[1]); if (c.rows.length) sb = { rows: c.rows, startDate: range[0], endDate: range[1], coveredDays: c.coveredDays, reports: c.reports }; }
     }
-    CUR = (S.period.st && S.period.st.currency) || S.client.currency || 'USD';
+    S.sbMeta = sb ? { coveredDays: sb.coveredDays, reports: sb.reports, days: E.daysBetween(range[0], range[1]) } : null;
+    CUR = (p.st && p.st.currency) || (S.reports[0] && S.reports[0].currency) || S.client.currency || 'USD';
     try { nf({ style: 'currency', currency: CUR }); } catch { CUR = 'USD'; }
-    S.result = E.analyze({ bulk: S.period.bulk, st: S.period.st, historyST, settings });
+    S.result = E.analyze({ bulk: p.bulk, st, sb, window: win, settings });
     const dec = S.period.decisions || {};
     S.result.recs.forEach((r) => { const d = dec[r.key]; if (d) { if (d.s !== undefined) r.selected = d.s; if (d.v !== undefined && d.v !== null) r.proposed = d.v; } });
   }
@@ -180,7 +235,7 @@
   }
   function setTopbar(title) {
     $('#title').textContent = title;
-    $('#crumb').textContent = S.client ? S.client.name + (S.period ? ' · ' + periodLabel(S.period) : '') : 'PrimeAMZ';
+    $('#crumb').textContent = S.client ? S.client.name + (S.period ? ' · ' + (winLabel() || periodLabel(S.period)) : '') : 'PrimeAMZ';
     $('#themeBtn').innerHTML = icon(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon');
     const n = S.result ? S.result.recs.filter((r) => r.selected && !r.infoOnly).length : 0;
     $('#dlTopBtn').innerHTML = `${icon('download')} Bulk file${n ? ` (${n})` : ''}`;
@@ -195,12 +250,12 @@
     setTopbar(v.label);
     if (location.hash.slice(1) !== S.view) history.replaceState(null, '', '#' + S.view);
     const c = $('#content');
-    const needsData = !['upload', 'settings'].includes(S.view);
+    const needsData = !['upload', 'settings', 'trends'].includes(S.view) || (S.view === 'trends' && !S.reports.length);
     if (!S.client) { c.innerHTML = emptyState('No client accounts yet', isAdmin() ? 'Create your first client, then upload a bulk file and a search term report.' : 'No client accounts have been set up yet.', isAdmin() ? '<button class="btn primary" data-act="new-client">+ Create client</button>' : ''); return; }
     if (needsData && !S.result) { c.innerHTML = emptyState(`No data for ${esc(S.client.name)} yet`, 'Upload the bulk file and Sponsored Products search term report for this period to see the analysis.', isAdmin() ? `<button class="btn primary" data-view-go="upload">${icon('upload')} Upload data</button>` : ''); return; }
-    const fn = { overview: vOverview, actions: vActions, campaigns: vCampaigns, terms: vTerms, ngrams: vNgrams, placements: vPlacements, products: vProducts, trends: vTrends, report: vReport, upload: vUpload, settings: vSettings }[S.view];
-    c.innerHTML = fn();
-    const post = { overview: pOverview, actions: pActions, campaigns: pCampaigns, terms: pTerms, ngrams: pNgrams, trends: pTrends, report: pReport, upload: pUpload, settings: pSettings, placements: pPlacements, products: pProducts }[S.view];
+    const fn = { overview: vOverview, actions: vActions, campaigns: vCampaigns, terms: vTerms, ngrams: vNgrams, placements: vPlacements, products: vProducts, brands: vBrands, trends: vTrends, report: vReport, upload: vUpload, settings: vSettings }[S.view];
+    c.innerHTML = (S.winNote && needsData && S.result ? `<div class="notice">${icon('info')}<span>${esc(S.winNote)}</span></div>` : '') + fn();
+    const post = { overview: pOverview, actions: pActions, campaigns: pCampaigns, terms: pTerms, ngrams: pNgrams, trends: pTrends, report: pReport, upload: pUpload, settings: pSettings, placements: pPlacements, products: pProducts, brands: pBrands }[S.view];
     if (post) post();
   }
   const emptyState = (h, p, btn) => `<div class="card"><div class="empty"><div class="ic">${icon('upload')}</div><h3>${h}</h3><p>${p}</p>${btn || ''}</div></div>`;
@@ -251,21 +306,28 @@
     const cls = goodUp === null ? 'flat' : ((d > 0) === goodUp ? 'good' : 'bad');
     return `<span class="delta ${cls}">${d > 0 ? '▲' : '▼'} ${Math.abs(d * 100).toFixed(0)}%</span>`;
   }
-  function kpiTiles(r, prev, compact) {
-    const m = r.total; const p = prev && prev.summary ? prev.summary : null; const t = r.settings.targetAcos / 100;
+  // what the KPI tiles compare against: the prior window of the same length, or the prior upload period
+  function compareBase() {
+    const r = S.result;
+    if (r.window.mode === 'window') return S.prevWin ? { m: S.prevWin.m, label: `vs prior ${r.window.days} days`, noCtr: true } : null;
+    return S.prev && S.prev.summary ? { m: S.prev.summary, label: 'vs prior period' } : null;
+  }
+  function kpiTiles(r, base, compact) {
+    const m = r.total; const p = base ? base.m : null; const t = r.settings.targetAcos / 100; const mb = r.totalBulk || m;
+    const winMode = r.window.mode === 'window';
     const acosW = m.sales ? Math.min(100, m.acos / (t * 2) * 100) : 100;
     const acosColor = m.acos <= t ? 'var(--good)' : m.acos <= t * 1.3 ? 'var(--warn)' : 'var(--crit)';
     const tiles = [
-      ['Ad spend', moneyK(m.spend), delta(m.spend, p && p.spend, null), 'var(--series-2)'],
-      ['Ad sales', moneyK(m.sales), delta(m.sales, p && p.sales, true), 'var(--series-1)'],
+      ['SP ad spend', moneyK(m.spend), delta(m.spend, p && p.spend, null), 'var(--series-2)'],
+      ['SP ad sales', moneyK(m.sales), delta(m.sales, p && p.sales, true), 'var(--series-1)'],
       ['ACOS', pct(m.acos), delta(m.acos, p && p.acos, false), null, `<div class="target-bar" title="Target ${r.settings.targetAcos}%"><span style="width:${acosW}%;background:${acosColor}"></span><b style="left:50%"></b></div>`, `target ${r.settings.targetAcos}%`],
       ['ROAS', m.roas.toFixed(2) + 'x', delta(m.roas, p && p.roas, true)],
       ['Orders', int(m.orders), delta(m.orders, p && p.orders, true), null, '', `${int(m.units)} units`],
       ['Avg. CPC', money(m.cpc), delta(m.cpc, p && p.cpc, false), null, '', `${int(m.clicks)} clicks`],
-      ['CTR', pct(m.ctr, 2), delta(m.ctr, p && p.ctr, true), null, '', `${int(m.impressions)} impr.`],
+      ['CTR', pct(mb.ctr, 2), winMode ? '' : delta(mb.ctr, p && p.ctr, true), null, '', winMode ? `bulk file · ${int(mb.impressions)} impr.` : `${int(mb.impressions)} impr.`],
       ['Conversion rate', pct(m.cvr), delta(m.cvr, p && p.cvr, true), null, '', `AOV ${money(m.aov)}`],
     ];
-    return `<div class="kpis">${tiles.slice(0, compact ? 4 : 8).map(([l, v, d, c, extra, foot]) => `<div class="card kpi"><div class="lbl">${c ? `<i style="background:${c}"></i>` : ''}${l}</div><div class="val num">${v}</div><div class="foot">${d}${d && p ? '<span>vs prior period</span>' : ''}${!d && foot ? `<span>${foot}</span>` : (d && foot ? '' : '')}</div>${extra || ''}</div>`).join('')}</div>`;
+    return `<div class="kpis">${tiles.slice(0, compact ? 4 : 8).map(([l, v, d, c, extra, foot]) => `<div class="card kpi"><div class="lbl">${c ? `<i style="background:${c}"></i>` : ''}${l}</div><div class="val num">${v}</div><div class="foot">${d}${d && p ? `<span>${esc(base.label)}</span>` : ''}${!d && foot ? `<span>${foot}</span>` : ''}</div>${extra || ''}</div>`).join('')}</div>`;
   }
   function healthCard(r) {
     const s = r.health; const C = 2 * Math.PI * 54; const col = s >= 75 ? 'var(--good)' : s >= 50 ? 'var(--warn)' : 'var(--crit)';
@@ -286,29 +348,45 @@
     const extraInsights = sdIdle.map((o) => ({ kind: 'warning', title: `${o.type}: ${o.enabled} enabled campaign${o.enabled > 1 ? 's' : ''} with zero impressions`, text: `${o.names.join(', ')} is live but got no impressions this period. Check its bids, targeting and creative approval.` }));
     return `
     <div class="hero">
-      <div><h2>${esc(S.client.name)} · ${esc(periodLabel(S.period))}</h2>
-        <p>${r.period.days}-day Sponsored Products review. ${int(r.counts.campaigns)} campaigns, ${int(r.counts.terms)} search terms analysed, ${sel.length} recommended changes ready to apply.</p>
-        <div class="meta"><span class="pill">Target ACOS ${r.settings.targetAcos}%</span><span class="pill">${r.stSource === 'report' ? 'Search term report included' : r.stSource === 'bulk' ? 'Search terms from bulk file' : 'No search term data'}</span>${S.prev ? `<span class="pill">Compared with ${esc(periodLabel(S.prev))}</span>` : ''}</div></div>
+      <div><h2>${esc(S.client.name)} · ${esc(winLabel() || periodLabel(S.period))}</h2>
+        <p>${r.period.days}-day ${r.sb ? 'Sponsored Products and Sponsored Brands' : 'Sponsored Products'} review. ${int(r.counts.campaigns)} campaigns, ${int(r.counts.terms)} search terms${r.sb ? ` and ${int(r.sb.keywords.length)} SB keywords` : ''} analysed, ${sel.length} recommended changes ready to apply.</p>
+        <div class="meta"><span class="pill">Target ACOS ${r.settings.targetAcos}%</span>${sourcePills(r)}${compareBase() ? `<span class="pill">Compared ${esc(compareBase().label.replace(/^vs /, 'with '))}</span>` : ''}</div></div>
       <div class="spacer"></div>
       <button class="btn" data-view-go="actions">${icon('actions')} Review action plan</button>
     </div>
-    <div class="mt">${kpiTiles(r, S.prev)}</div>
+    <div class="mt">${kpiTiles(r, compareBase())}</div>
     <div class="grid g-main mt">
-      <div class="card"><div class="card-h"><h3>Daily performance</h3><span class="sub">from search term report</span><span class="spacer"></span>${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="card-b">${r.daily.length ? '<div class="chart-wrap"><canvas id="chDaily"></canvas></div>' : '<div class="empty small">Upload a search term report with dates to see the daily trend.</div>'}</div></div>
+      <div class="card"><div class="card-h"><h3>Daily performance</h3><span class="sub">${r.window.mode === 'window' ? `from ${r.window.reports} search term report${r.window.reports > 1 ? 's' : ''}` : 'from search term report'}</span><span class="spacer"></span>${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="card-b">${r.daily.length ? '<div class="chart-wrap"><canvas id="chDaily"></canvas></div>' : '<div class="empty small">Upload a search term report with dates to see the daily trend.</div>'}</div></div>
       ${healthCard(r)}
     </div>
     <div class="grid g-main mt">
       <div class="card"><div class="card-h"><h3>Campaign spend vs sales</h3><span class="spacer"></span>${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="card-b"><div class="chart-wrap" style="height:${Math.max(220, r.campaigns.length * 46 + 40)}px"><canvas id="chCamp"></canvas></div></div></div>
       <div class="card"><div class="card-h"><h3>Optimisation queue</h3><span class="sub">selected changes</span><span class="spacer"></span><a data-view-go="actions" style="cursor:pointer;font-weight:600;font-size:12.5px">Open →</a></div><div class="card-b">
-        <div class="opt-tiles">${['bid', 'harvest', 'negative', 'placement', 'budget', 'productAd'].map((k) => `<div class="opt-tile" data-go-cat="${k}"><b class="num">${catCounts[k] || 0}</b><span>${CATS[k].label}</span></div>`).join('')}</div>
+        <div class="opt-tiles">${['bid', 'harvest', 'negative', 'placement', 'budget', r.sb ? 'sbBid' : 'productAd'].map((k) => `<div class="opt-tile" data-go-cat="${k}"><b class="num">${k === 'sbBid' ? r.recs.filter((x) => x.sb && (x.selected || x.infoOnly)).length : catCounts[k] || 0}</b><span>${CATS[k].label}</span></div>`).join('')}</div>
         <div style="margin-top:14px;padding:14px;border-radius:12px;background:var(--good-soft);color:var(--good-ink)"><div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em">Estimated waste cut</div><div style="font-size:24px;font-weight:800" class="num">${money(savingsOf(r.recs), 0)}<span style="font-size:13px;font-weight:600"> / 14 days</span></div><div class="small">Projected from this period's spend on the targets being cut.</div></div>
         ${isAdmin() ? `<button class="btn primary" style="width:100%;justify-content:center;margin-top:12px" data-act="download">${icon('download')} Download bulk file</button>` : ''}
       </div></div>
     </div>
+    ${r.sb ? sbSnapshot(r) : ''}
     <div class="grid g-2 mt">
       <div class="card"><div class="card-h"><h3>Key insights</h3></div><div class="card-b"><div class="insights">${extraInsights.concat(r.insights).map(insightHtml).join('')}</div></div></div>
       ${aiCard()}
     </div>`;
+  }
+  function sourcePills(r) {
+    const w = r.window; const out = [];
+    if (w.mode === 'window') {
+      out.push(`<span class="pill">${w.reports} SP report${w.reports > 1 ? 's' : ''} · ${w.coveredDays}/${w.days} days covered</span>`);
+      if (w.coveredDays < w.days) out.push(`<span class="pill warn-pill">${w.days - w.coveredDays} days missing</span>`);
+    } else out.push(`<span class="pill">${r.stSource === 'report' ? 'Search term report included' : r.stSource === 'bulk' ? 'Search terms from bulk file' : 'No search term data'}</span>`);
+    if (S.sbMeta) out.push(`<span class="pill">Sponsored Brands · ${S.sbMeta.coveredDays}/${S.sbMeta.days} days</span>`);
+    return out.join('');
+  }
+  function sbSnapshot(r) {
+    const b = r.sb; const m = b.total;
+    const tiles = [['SB spend', moneyK(m.spend)], ['SB sales', moneyK(m.sales)], ['SB ACOS', m.sales ? pct(m.acos) : '—'], ['Orders', int(m.orders)], ['New-to-brand', b.ntbPct ? pct(b.ntbPct, 0) : '—'], ['Top-of-search share', b.tosIS ? pct(b.tosIS, 1) : '—']];
+    return `<div class="card mt"><div class="card-h"><h3>${icon('brands').replace('<svg', '<svg width="16" height="16" style="color:var(--brand)"')} Sponsored Brands</h3><span class="sub">${b.campaigns.length} campaigns · ${b.keywords.length} keywords${b.scaled ? ' · summary report prorated to these dates' : ''}</span><span class="spacer"></span><a data-view-go="brands" style="cursor:pointer;font-weight:600;font-size:12.5px">Open →</a></div>
+      <div class="card-b"><div class="mini-kpis">${tiles.map(([l, v]) => `<div><span>${l}</span><b class="num">${v}</b></div>`).join('')}</div></div></div>`;
   }
   function aiCard() {
     const ai = (S.period && S.period.ai) || {};
@@ -323,8 +401,9 @@
     const cnt = (c) => sel.filter((x) => x.category === c).length;
     const best = r.campaigns.filter((c) => c.m.orders).sort((a, b) => a.m.acos - b.m.acos)[0];
     const lines = [];
-    lines.push(`Over ${r.period.days} days, ${money(m.spend)} in ad spend generated ${money(m.sales)} in sales from ${int(m.orders)} orders: a ${pct(m.acos)} ACOS (${m.roas.toFixed(2)}x ROAS) against a ${r.settings.targetAcos}% target.`);
-    if (S.prev && S.prev.summary) { const p = S.prev.summary; lines.push(`Compared with the previous period, sales are ${m.sales >= p.sales ? 'up' : 'down'} ${pct(Math.abs(m.sales - p.sales) / (p.sales || 1), 0)} and ACOS moved from ${pct(p.acos)} to ${pct(m.acos)}.`); }
+    lines.push(`Over ${r.period.days} days, ${money(m.spend)} in Sponsored Products spend generated ${money(m.sales)} in sales from ${int(m.orders)} orders: a ${pct(m.acos)} ACOS (${m.roas.toFixed(2)}x ROAS) against a ${r.settings.targetAcos}% target.`);
+    const cb = compareBase(); if (cb) { const p = cb.m; lines.push(`Compared with the ${cb.label.replace(/^vs /, '')}, sales are ${m.sales >= p.sales ? 'up' : 'down'} ${pct(Math.abs(m.sales - p.sales) / (p.sales || 1), 0)} and ACOS moved from ${pct(p.acos)} to ${pct(m.acos)}.`); }
+    if (r.sb) { const b = r.sb.total; lines.push(`Sponsored Brands added ${money(b.sales)} in sales on ${money(b.spend)} spend (${pct(b.acos)} ACOS)${r.sb.ntbPct ? `, with ${pct(r.sb.ntbPct, 0)} of orders from new-to-brand customers` : ''}.`); }
     if (best) lines.push(`${best.name} is the strongest campaign at ${pct(best.m.acos)} ACOS.`);
     lines.push('');
     lines.push('This cycle we are:');
@@ -334,6 +413,8 @@
     if (cnt('placement')) lines.push(`• Rebalancing ${cnt('placement')} placement bid adjustments toward the placements that convert.`);
     if (cnt('budget')) lines.push(`• Updating ${cnt('budget')} campaign budgets.`);
     if (cnt('productAd')) lines.push(`• Pausing ${cnt('productAd')} product ads that are losing money in shared ad groups.`);
+    const sbN = cnt('sbBid') + cnt('sbPause') + cnt('sbNegative'); const sbI = r.recs.filter((x) => x.sb && x.infoOnly).length;
+    if (sbN || sbI) lines.push(`• Tuning ${sbN + sbI} Sponsored Brands keywords: bids toward the ${r.settings.targetAcos}% target and pauses where spend has no orders.`);
     lines.push('');
     lines.push(m.acos > t ? `Expected outcome: lower ACOS next period as wasted spend is cut, with sales held steady by the new Exact campaigns.` : `Expected outcome: more sales at a similar ACOS as budget shifts to the winning targets.`);
     return lines.join('\n');
@@ -366,13 +447,18 @@
     const r = S.result; const sm = (m) => ({ spend: +m.spend.toFixed(2), sales: +m.sales.toFixed(2), orders: m.orders, clicks: m.clicks, impressions: m.impressions, acos: m.sales ? +(m.acos * 100).toFixed(1) : null, cpc: +m.cpc.toFixed(2), cvr: +(m.cvr * 100).toFixed(1) });
     return {
       client: S.client.name, period: { start: r.period.start, end: r.period.end, days: r.period.days }, targetAcosPct: r.settings.targetAcos,
-      totals: sm(r.total), previousPeriod: S.prev && S.prev.summary ? S.prev.summary : null, healthScore: r.health,
+      analysisWindow: r.window.mode === 'window' ? { days: r.window.days, coveredDays: r.window.coveredDays, reports: r.window.reports, note: 'Search-term, target and campaign metrics are from the report history for this window; placements and products are from the bulk file.' } : 'upload period',
+      totals: sm(r.total), comparedWith: compareBase() ? { label: compareBase().label, ...sm(E.derive(Object.assign(E.emptyM(), compareBase().m))) } : null, healthScore: r.health,
+      weeklyTimeline: { sponsoredProducts: weekly('sp').slice(-16).map((w) => ({ week: w.week, ...sm(w.m) })), sponsoredBrands: weekly('sb').slice(-16).map((w) => ({ week: w.week, ...sm(w.m) })) },
+      sponsoredBrands: r.sb ? { totals: sm(r.sb.total), newToBrandOrdersPct: +(r.sb.ntbPct * 100).toFixed(1), topOfSearchImpressionSharePct: +(r.sb.tosIS * 100).toFixed(1),
+        campaigns: r.sb.campaigns.map((c) => ({ name: c.name, ...sm(c.m), ntbPct: +(c.ntbPct * 100).toFixed(1) })),
+        keywords: r.sb.keywords.slice(0, 25).map((k) => ({ keyword: k.keyword, match: k.matchType, campaign: k.campaignName, ...sm(k.m), tosPct: +(k.tosIS * 100).toFixed(1) })) } : null,
       campaigns: r.campaigns.slice(0, 20).map((c) => ({ name: c.name, type: c.targetingType, budget: c.budget, budgetUtilPct: +(c.util * 100).toFixed(0), strategy: c.strategy, ...sm(c.m), placements: c.placements.map((p) => ({ placement: p.placement, adjPct: p.percentage, ...sm(p.m) })) })),
       products: r.products.map((p) => ({ sku: p.sku, asin: p.asin, ...sm(p.m), aov: +p.m.aov.toFixed(2), breakEvenCpc: +p.breakEvenCpc.toFixed(2) })),
       topConvertingTerms: r.terms.filter((t) => t.m.orders).sort((a, b) => b.m.sales - a.m.sales).slice(0, 15).map((t) => ({ term: t.term, campaign: t.campaignName, ...sm(t.m) })),
       topWastedTerms: r.terms.filter((t) => !t.m.orders).slice(0, 15).map((t) => ({ term: t.term, campaign: t.campaignName, ...sm(t.m) })),
       wastedSpendNoOrders: r.wastedSpend,
-      actionPlan: r.recs.filter((x) => x.selected && !x.infoOnly).slice(0, 40).map((x) => ({ type: CATS[x.category].label, campaign: x.campaignName, target: x.target, from: x.current, to: x.proposed, why: x.reason })),
+      actionPlan: r.recs.filter((x) => (x.selected && !x.infoOnly) || (x.sb && x.infoOnly)).slice(0, 50).map((x) => ({ type: CATS[x.category].label + (x.infoOnly ? ' (manual)' : ''), campaign: x.campaignName, target: x.target, from: x.current, to: x.proposed, why: x.reason })),
       insights: r.insights.map((i) => i.title + ': ' + i.text),
     };
   }
@@ -461,31 +547,35 @@
   async function downloadBulk() {
     const sel = selectedForBulk(); if (!sel.length) { toast('Select at least one change first', true); return; }
     const out = E.buildBulkRows(S.result, sel);
+    if (!out.total) { toast('The selected changes have no bulk rows to write', true); return; }
     const wb = E.bulkWorkbook(XLSX, out);
     const name = `PrimeAMZ_Bulk_${fileSafe(S.client.name)}_${(S.result.period.end || new Date().toISOString().slice(0, 10)).replace(/-/g, '')}.xlsx`;
     XLSX.writeFile(wb, name);
-    toast(`Downloaded ${out.rows.length} bulk rows. Upload in Amazon Ads → Bulk operations.`);
-    try { await api('PATCH', `/api/clients/${S.client.id}/periods/${S.period.id}`, { applied: { at: new Date().toISOString(), rows: out.rows.length, changes: sel.length } }); } catch { /* non-critical */ }
+    toast(`Downloaded ${out.total} bulk rows. Upload in Amazon Ads → Bulk operations.`);
+    try { await api('PATCH', `/api/clients/${S.client.id}/periods/${S.period.id}`, { applied: { at: new Date().toISOString(), rows: out.total, changes: sel.length, window: S.result.window.mode === 'window' ? S.result.window.days : 0 } }); } catch { /* non-critical */ }
   }
   function previewBulk() {
     const sel = selectedForBulk(); const out = E.buildBulkRows(S.result, sel);
-    const show = ['Entity', 'Operation', 'Campaign ID', 'Ad Group ID', 'Keyword ID', 'Product Targeting ID', 'Campaign Name', 'Ad Group Name', 'State', 'Daily Budget', 'SKU', 'Ad Group Default Bid', 'Bid', 'Keyword Text', 'Match Type', 'Bidding Strategy', 'Placement', 'Percentage', 'Product Targeting Expression'].filter((h) => out.headers.includes(h));
-    const byE = {}; out.rows.forEach((o) => { const k = `${o.Operation} ${o.Entity}`; byE[k] = (byE[k] || 0) + 1; });
-    modal(`Bulk file preview · ${out.rows.length} rows`, `<div class="toolbar">${Object.entries(byE).map(([k, v]) => `<span class="tag brand">${esc(k)}: ${v}</span>`).join('')}</div>
-      <div class="table-wrap" style="max-height:56vh;border:1px solid var(--border)"><table class="t"><thead><tr>${show.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${out.rows.map((o) => `<tr>${show.map((h) => `<td class="${['Bid', 'Percentage', 'Daily Budget', 'Ad Group Default Bid'].includes(h) ? 'n' : ''}"><span class="trunc" style="max-width:200px">${esc(o[h])}</span></td>`).join('')}</tr>`).join('')}</tbody></table></div>
-      <p class="small muted">Sheet "Sponsored Products Campaigns" · all ${out.headers.length} columns of Amazon's bulk template · IDs saved as text. New campaigns use temporary IDs (PAMZ-…), which Amazon replaces on upload.</p>`,
+    const allRows = out.sheets.flatMap((sh) => sh.rows.map((o) => Object.assign({ _sheet: sh.name }, o)));
+    const multi = out.sheets.filter((sh) => sh.rows.length).length > 1;
+    const show = (multi ? ['Product'] : []).concat(['Entity', 'Operation', 'Campaign ID', 'Ad Group ID', 'Keyword ID', 'Product Targeting ID', 'Campaign Name', 'Ad Group Name', 'State', 'Daily Budget', 'SKU', 'Ad Group Default Bid', 'Bid', 'Keyword Text', 'Match Type', 'Bidding Strategy', 'Placement', 'Percentage', 'Product Targeting Expression']).filter((h) => out.sheets.some((sh) => sh.headers.includes(h)));
+    const byE = {}; allRows.forEach((o) => { const k = `${multi && o._sheet !== 'Sponsored Products Campaigns' ? 'SB ' : ''}${o.Operation} ${o.Entity}`; byE[k] = (byE[k] || 0) + 1; });
+    modal(`Bulk file preview · ${out.total} rows`, `<div class="toolbar">${Object.entries(byE).map(([k, v]) => `<span class="tag brand">${esc(k)}: ${v}</span>`).join('')}</div>
+      <div class="table-wrap" style="max-height:56vh;border:1px solid var(--border)"><table class="t"><thead><tr>${show.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${allRows.map((o) => `<tr>${show.map((h) => `<td class="${['Bid', 'Percentage', 'Daily Budget', 'Ad Group Default Bid'].includes(h) ? 'n' : ''}"><span class="trunc" style="max-width:200px">${esc(o[h])}</span></td>`).join('')}</tr>`).join('')}</tbody></table></div>
+      <p class="small muted">${out.sheets.filter((sh) => sh.rows.length).map((sh) => `Sheet "${esc(sh.name)}" (${sh.rows.length} rows, ${sh.headers.length} columns)`).join(' · ')} · Amazon's own bulk template columns · IDs saved as text. New campaigns use temporary IDs (PAMZ-…), which Amazon replaces on upload.</p>`,
     `<button class="btn" data-close>Close</button><button class="btn primary" data-act="download">${icon('download')} Download .xlsx</button>`);
   }
   function exportPlan() {
     const r = S.result; const wb = XLSX.utils.book_new();
     const m = r.total;
-    const summary = [['PrimeAMZ · Sponsored Products review'], ['Client', S.client.name], ['Period', periodLabel(S.period)], ['Target ACOS', r.settings.targetAcos + '%'], [],
+    const summary = [['PrimeAMZ · Amazon Ads review'], ['Client', S.client.name], ['Period', winLabel() || periodLabel(S.period)], ['Target ACOS', r.settings.targetAcos + '%'], [],
       ['Metric', 'Value'], ['Spend', +m.spend.toFixed(2)], ['Sales', +m.sales.toFixed(2)], ['ACOS', m.sales ? +(m.acos * 100).toFixed(2) + '%' : '—'], ['ROAS', +m.roas.toFixed(2)], ['Orders', m.orders], ['Clicks', m.clicks], ['Impressions', m.impressions], ['CPC', +m.cpc.toFixed(2)], ['CTR', +(m.ctr * 100).toFixed(2) + '%'], ['CVR', +(m.cvr * 100).toFixed(2) + '%'], ['Health score', r.health], [],
       ['Insights'], ...r.insights.map((i) => [i.title, i.text])];
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(summary), 'Summary');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(r.recs.map((x) => ({ Apply: x.selected && !x.infoOnly ? 'Yes' : 'No', Priority: x.priority, Type: CATS[x.category].label, Action: x.action, Campaign: x.campaignName, 'Ad Group': x.adGroupName, Target: x.target, 'Target Type': x.targetType, Current: x.current, Proposed: x.proposed, Unit: x.unit, Reason: x.reason, Impressions: x.m.impressions, Clicks: x.m.clicks, Spend: x.m.spend, Sales: x.m.sales, Orders: x.m.orders, ACOS: x.m.sales ? +(x.m.acos * 100).toFixed(1) : '' }))), 'Action Plan');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(r.campaigns.map((c) => ({ Campaign: c.name, State: c.state, Type: c.targetingType, Strategy: c.strategy, Budget: c.budget, 'Avg Daily Spend': +c.avgDaily.toFixed(2), 'Budget Util %': +(c.util * 100).toFixed(0), Impressions: c.m.impressions, Clicks: c.m.clicks, Spend: c.m.spend, Sales: c.m.sales, Orders: c.m.orders, 'ACOS %': c.m.sales ? +(c.m.acos * 100).toFixed(1) : '', ROAS: +c.m.roas.toFixed(2), 'CTR %': +(c.m.ctr * 100).toFixed(2), 'CVR %': +(c.m.cvr * 100).toFixed(1), CPC: +c.m.cpc.toFixed(2) }))), 'Campaigns');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(termRows(r.terms)), 'Search Terms');
+    if (r.sb) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(r.sb.keywords.map((k) => ({ Campaign: k.campaignName, 'Ad Group': k.adGroupName, Keyword: k.keyword, 'Match Type': k.matchType, Impressions: Math.round(k.m.impressions), 'Top-of-search share %': +(k.tosIS * 100).toFixed(1), Clicks: +k.m.clicks.toFixed(1), Spend: k.m.spend, Sales: k.m.sales, Orders: +k.m.orders.toFixed(1), 'ACOS %': k.m.sales ? +(k.m.acos * 100).toFixed(1) : '', 'NTB orders %': +(k.ntbPct * 100).toFixed(1), CPC: +k.m.cpc.toFixed(2) }))), 'Sponsored Brands');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([1, 2, 3].flatMap((n) => r.ngrams[n].slice(0, 300).map((g) => ({ 'N': n, 'N-gram': g.gram, Terms: g.terms, Impressions: g.m.impressions, Clicks: g.m.clicks, Spend: g.m.spend, Sales: g.m.sales, Orders: g.m.orders, 'ACOS %': g.m.sales ? +(g.m.acos * 100).toFixed(1) : '' })))), 'N-grams');
     XLSX.writeFile(wb, `PrimeAMZ_ActionPlan_${fileSafe(S.client.name)}_${(r.period.end || '').replace(/-/g, '')}.xlsx`);
   }
@@ -499,7 +589,7 @@
       { k: 'budget', label: 'Budget', n: true, sv: (c) => c.budget }, { k: 'util', label: 'Budget use', sv: (c) => c.util },
       { k: 'spend', label: 'Spend', n: true, sv: (c) => c.m.spend }, { k: 'sales', label: 'Sales', n: true, sv: (c) => c.m.sales },
       { k: 'acos', label: 'ACOS', n: true, sv: (c) => (c.m.sales ? c.m.acos : 1e9) }, { k: 'roas', label: 'ROAS', n: true, sv: (c) => c.m.roas },
-      { k: 'orders', label: 'Orders', n: true, sv: (c) => c.m.orders }, { k: 'ctr', label: 'CTR', n: true, sv: (c) => c.m.ctr },
+      { k: 'orders', label: 'Orders', n: true, sv: (c) => c.m.orders }, { k: 'ctr', label: 'CTR', n: true, sv: (c) => c.mBulk.ctr },
       { k: 'cvr', label: 'CVR', n: true, sv: (c) => c.m.cvr }, { k: 'cpc', label: 'CPC', n: true, sv: (c) => c.m.cpc }, { k: 'recs', label: 'Actions', n: true, sv: (c) => c.recCount },
     ];
     const rowHtml = (c) => `<tr style="cursor:pointer" data-camp="${c.id}">
@@ -507,13 +597,13 @@
       <td class="n">${money(c.budget, 0)}</td>
       <td><div class="util"><div class="meter"><span style="width:${Math.min(100, c.util * 100)}%;background:${c.util >= r.settings.budgetCapUtil / 100 ? 'var(--serious)' : 'var(--series-1)'}"></span></div><small class="num">${pct(c.util, 0)}</small></div>${c.cappedDays ? `<div class="small muted">${c.cappedDays}/${r.period.days} days capped</div>` : ''}</td>
       <td class="n">${money(c.m.spend)}</td><td class="n">${money(c.m.sales)}</td><td class="n">${acosHtml(c.m)}</td><td class="n">${c.m.roas.toFixed(2)}</td>
-      <td class="n">${int(c.m.orders)}</td><td class="n">${pct(c.m.ctr, 2)}</td><td class="n">${pct(c.m.cvr)}</td><td class="n">${money(c.m.cpc)}</td>
+      <td class="n">${int(c.m.orders)}</td><td class="n">${pct(c.mBulk.ctr, 2)}</td><td class="n">${pct(c.m.cvr)}</td><td class="n">${money(c.m.cpc)}</td>
       <td class="n">${c.recCount ? `<span class="tag brand">${c.recCount}</span>` : '<span class="muted">—</span>'}</td></tr>
       ${S.ui.openCamp === c.id ? `<tr class="expand"><td colspan="12">${campDetail(c)}</td></tr>` : ''}`;
     const m = r.total;
-    const foot = `<td>Total · ${r.campaigns.length} campaigns</td><td class="n">${money(r.campaigns.reduce((s, c) => s + (c.state === 'enabled' ? c.budget : 0), 0), 0)}</td><td></td><td class="n">${money(m.spend)}</td><td class="n">${money(m.sales)}</td><td class="n">${acosHtml(m)}</td><td class="n">${m.roas.toFixed(2)}</td><td class="n">${int(m.orders)}</td><td class="n">${pct(m.ctr, 2)}</td><td class="n">${pct(m.cvr)}</td><td class="n">${money(m.cpc)}</td><td class="n">${r.recs.length}</td>`;
-    return `<div class="card"><div class="card-h"><h3>Sponsored Products campaigns</h3><span class="sub">Click a campaign to see its targets and placements</span></div><div class="card-b" style="padding:12px 0 0">${table('camps', cols, r.campaigns, { rowHtml, foot, sortKey: 'spend' })}</div></div>
-      ${r.other.length ? `<div class="card mt"><div class="card-h"><h3>Other ad types in this bulk file</h3></div><div class="card-b">${table('other', [{ k: 't', label: 'Ad type', v: (o) => o.type }, { k: 'c', label: 'Campaigns', n: true, v: (o) => o.campaigns }, { k: 'e', label: 'Enabled', n: true, v: (o) => o.enabled }, { k: 'i', label: 'Impressions', n: true, f: (o) => int(o.m.impressions) }, { k: 's', label: 'Spend', n: true, f: (o) => money(o.m.spend) }, { k: 'sa', label: 'Sales', n: true, f: (o) => money(o.m.sales) }], r.other)}<p class="small muted">The optimisation rules cover Sponsored Products. Other ad types are shown for reference.</p></div></div>` : ''}`;
+    const foot = `<td>Total · ${r.campaigns.length} campaigns</td><td class="n">${money(r.campaigns.reduce((s, c) => s + (c.state === 'enabled' ? c.budget : 0), 0), 0)}</td><td></td><td class="n">${money(m.spend)}</td><td class="n">${money(m.sales)}</td><td class="n">${acosHtml(m)}</td><td class="n">${m.roas.toFixed(2)}</td><td class="n">${int(m.orders)}</td><td class="n">${pct(r.totalBulk.ctr, 2)}</td><td class="n">${pct(m.cvr)}</td><td class="n">${money(m.cpc)}</td><td class="n">${r.recs.filter((x) => !x.sb).length}</td>`;
+    return `<div class="card"><div class="card-h"><h3>Sponsored Products campaigns</h3><span class="sub">${r.window.mode === 'window' ? `Spend, sales and orders: last ${r.window.days} days of search-term data. CTR: bulk file. ` : ''}Click a campaign to see its targets and placements</span></div><div class="card-b" style="padding:12px 0 0">${table('camps', cols, r.campaigns, { rowHtml, foot, sortKey: 'spend' })}</div></div>
+      ${r.other.length ? `<div class="card mt"><div class="card-h"><h3>Other ad types in this bulk file</h3><span class="sub">bulk file totals</span></div><div class="card-b">${table('other', [{ k: 't', label: 'Ad type', v: (o) => o.type }, { k: 'c', label: 'Campaigns', n: true, v: (o) => o.campaigns }, { k: 'e', label: 'Enabled', n: true, v: (o) => o.enabled }, { k: 'i', label: 'Impressions', n: true, f: (o) => int(o.m.impressions) }, { k: 's', label: 'Spend', n: true, f: (o) => money(o.m.spend) }, { k: 'sa', label: 'Sales', n: true, f: (o) => money(o.m.sales) }], r.other)}<p class="small muted">Sponsored Products and Sponsored Brands (from the SB report) are optimised. Other ad types are shown for reference.</p></div></div>` : ''}`;
   }
   function campDetail(c) {
     const model = S.result._model; const targets = model.targets.filter((t) => t.campaignId === c.id);
@@ -644,8 +734,95 @@
       options: Object.assign(b, { plugins: Object.assign(b.plugins, { tooltip: Object.assign(b.plugins.tooltip, { callbacks: { label: (c) => ` ${c.dataset.label}: ${money(c.parsed.y)}` } }) }), scales: Object.assign(b.scales, { y: Object.assign(b.scales.y, { ticks: { callback: (v) => moneyTick(v) } }) }) }) });
   }
 
-  // ------------------------------------------------------------ TRENDS
+  // ------------------------------------------------------------ SPONSORED BRANDS
+  function vBrands() {
+    const r = S.result; const b = r.sb;
+    if (!b) {
+      const rg = historyRange('sb');
+      return `<div class="card"><div class="empty"><div class="ic">${icon('brands')}</div><h3>No Sponsored Brands data for these dates</h3>
+        <p>${rg ? `The Sponsored Brands report history covers ${fmtDate(rg.start)} – ${fmtDateY(rg.end)}. Choose a window in the top bar that includes those dates (for example Last 30, 60 or 90 days).` : 'Upload a Sponsored Brands Keyword report (Amazon Ads → Reports → Sponsored Brands → Keyword) together with a period, or on its own under Past reports. A Sponsored Brands Search term report also works.'}</p>
+        ${isAdmin() ? `<button class="btn primary" data-view-go="upload">${icon('upload')} Upload a Sponsored Brands report</button>` : ''}</div></div>`;
+    }
+    const m = b.total; const t = r.settings.targetAcos / 100;
+    const acosW = m.sales ? Math.min(100, m.acos / (t * 2) * 100) : 100; const acosColor = m.acos <= t ? 'var(--good)' : m.acos <= t * 1.3 ? 'var(--warn)' : 'var(--crit)';
+    const tiles = [
+      ['SB spend', moneyK(m.spend), 'var(--series-2)', '', `${int(m.clicks)} clicks`], ['SB sales', moneyK(m.sales), 'var(--series-1)', '', `${int(m.units)} units`],
+      ['ACOS', m.sales ? pct(m.acos) : '—', null, `<div class="target-bar" title="Target ${r.settings.targetAcos}%"><span style="width:${acosW}%;background:${acosColor}"></span><b style="left:50%"></b></div>`, `target ${r.settings.targetAcos}%`],
+      ['ROAS', m.roas.toFixed(2) + 'x', null, '', `CPC ${money(m.cpc)}`], ['Orders', int(m.orders), null, '', `CVR ${pct(m.cvr)}`],
+      ['New-to-brand orders', int(b.ntbOrders), null, '', b.ntbPct ? `${pct(b.ntbPct, 0)} of orders · ${moneyK(b.ntbSales)}` : ''],
+      ['Top-of-search share', b.tosIS ? pct(b.tosIS) : '—', null, '', 'impression-weighted'], ['Detail page views', int(b.dpv), null, '', `${int(m.impressions)} impr.`],
+    ];
+    const recBy = new Map(r.recs.filter((x) => x.sb && x.kw).map((x) => [x.kw, x]));
+    const sugg = (k) => { const x = recBy.get(k); if (!x) return '<span class="muted">keep</span>'; if (x.unit === '$') return `<span class="tag ${x.proposed > x.current ? 'good' : 'crit'}">${x.proposed > x.current ? icon('up') : icon('down')}${money(x.proposed)}</span>`; return `<span class="tag ${/pause|−/i.test(x.proposed) ? 'crit' : 'good'}" title="Manual change: not in the bulk file">${esc(x.proposed)}</span>`; };
+    const kcols = [
+      { k: 'kw', label: 'Keyword / target', sv: (k) => k.keyword, f: (k) => `<b>${esc(k.keyword)}</b> <span class="small muted">${esc(k.matchType.toLowerCase())}</span><small class="trunc muted" style="max-width:240px" title="${esc(k.campaignName)}">${esc(k.campaignName)}</small>` },
+      { k: 'i', label: 'Impr.', n: true, sv: (k) => k.m.impressions, f: (k) => int(k.m.impressions) },
+      { k: 'tos', label: 'Top-of-search', n: true, sv: (k) => k.tosIS, f: (k) => (k.tosIS ? pct(k.tosIS, 0) : '—') },
+      { k: 'c', label: 'Clicks', n: true, sv: (k) => k.m.clicks, f: (k) => int(k.m.clicks) },
+      { k: 's', label: 'Spend', n: true, sv: (k) => k.m.spend, f: (k) => money(k.m.spend) },
+      { k: 'sa', label: 'Sales', n: true, sv: (k) => k.m.sales, f: (k) => money(k.m.sales) },
+      { k: 'o', label: 'Orders', n: true, sv: (k) => k.m.orders, f: (k) => int(k.m.orders) },
+      { k: 'a', label: 'ACOS', n: true, sv: (k) => (k.m.sales ? k.m.acos : 1e9), f: (k) => acosHtml(k.m) },
+      { k: 'ntb', label: 'NTB', n: true, sv: (k) => k.ntbPct, f: (k) => (k.ntbPct ? pct(k.ntbPct, 0) : '—') },
+      { k: 'cpc', label: 'CPC', n: true, sv: (k) => k.m.cpc, f: (k) => money(k.m.cpc) },
+      { k: 'x', label: 'Suggested', f: sugg },
+    ];
+    const tcols = [
+      { k: 't', label: 'Search term', sv: (k) => k.term, f: (k) => `<b>${esc(k.term)}</b><small class="trunc muted" style="max-width:240px">${esc(k.campaignName)}</small>` },
+      { k: 'c', label: 'Clicks', n: true, sv: (k) => k.m.clicks, f: (k) => int(k.m.clicks) }, { k: 's', label: 'Spend', n: true, sv: (k) => k.m.spend, f: (k) => money(k.m.spend) },
+      { k: 'sa', label: 'Sales', n: true, sv: (k) => k.m.sales, f: (k) => money(k.m.sales) }, { k: 'o', label: 'Orders', n: true, sv: (k) => k.m.orders, f: (k) => int(k.m.orders) },
+      { k: 'a', label: 'ACOS', n: true, sv: (k) => (k.m.sales ? k.m.acos : 1e9), f: (k) => acosHtml(k.m) },
+    ];
+    const ccols = [
+      { k: 'n', label: 'Campaign', cls: 'name', sv: (c) => c.name, f: (c) => `<b>${esc(c.name)}</b><small class="muted">${c.adGroups.length} ad group${c.adGroups.length === 1 ? '' : 's'}</small>` },
+      { k: 's', label: 'Spend', n: true, sv: (c) => c.m.spend, f: (c) => money(c.m.spend) }, { k: 'sa', label: 'Sales', n: true, sv: (c) => c.m.sales, f: (c) => money(c.m.sales) },
+      { k: 'a', label: 'ACOS', n: true, sv: (c) => (c.m.sales ? c.m.acos : 1e9), f: (c) => acosHtml(c.m) }, { k: 'r', label: 'ROAS', n: true, sv: (c) => c.m.roas, f: (c) => c.m.roas.toFixed(2) },
+      { k: 'o', label: 'Orders', n: true, sv: (c) => c.m.orders, f: (c) => int(c.m.orders) }, { k: 'ntb', label: 'New-to-brand', n: true, sv: (c) => c.ntbPct, f: (c) => (c.ntbPct ? pct(c.ntbPct, 0) : '—') },
+      { k: 't', label: 'Top-of-search', n: true, sv: (c) => c.tosIS, f: (c) => (c.tosIS ? pct(c.tosIS, 0) : '—') }, { k: 'cpc', label: 'CPC', n: true, sv: (c) => c.m.cpc, f: (c) => money(c.m.cpc) },
+    ];
+    const tab = b.hasTerms ? S.ui.sbTab : 'keywords';
+    const nRec = r.recs.filter((x) => x.sb).length; const nBulk = r.recs.filter((x) => x.sb && !x.infoOnly).length;
+    const ks = b.keywords.slice(0, 12);
+    return `<div class="kpis">${tiles.map(([l, v, c, extra, foot]) => `<div class="card kpi"><div class="lbl">${c ? `<i style="background:${c}"></i>` : ''}${l}</div><div class="val num">${v}</div><div class="foot">${foot ? `<span>${foot}</span>` : ''}</div>${extra || ''}</div>`).join('')}</div>
+      <div class="grid g-main mt">
+        <div class="card"><div class="card-h"><h3>Keyword spend vs sales</h3><span class="sub">top ${ks.length} by spend</span><span class="spacer"></span>${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="card-b"><div class="chart-wrap" style="height:${Math.max(220, ks.length * 34 + 40)}px"><canvas id="chSbKw"></canvas></div></div></div>
+        <div class="card"><div class="card-h"><h3>Sponsored Brands actions</h3></div><div class="card-b">
+          <div class="opt-tiles">${['sbBid', 'sbPause', 'sbNegative'].map((k) => `<div class="opt-tile" data-go-cat="${k}"><b class="num">${r.recs.filter((x) => x.category === k).length}</b><span>${CATS[k].label}</span></div>`).join('')}</div>
+          <p class="small" style="margin-top:14px">${nRec ? (b.bulkEntities ? `${b.matched} of ${b.keywords.length} keywords were found in the bulk file's Sponsored Brands sheets. ${nBulk} change${nBulk === 1 ? '' : 's'} can be written to the bulk file; the rest are listed as manual changes.` : `The bulk file has no Sponsored Brands rows, so these ${nRec} changes are listed as manual changes. To have them written to the bulk file, tick "Sponsored Brands" when downloading the bulk file from Amazon.`) : 'No Sponsored Brands changes needed at the current settings.'}</p>
+          <p class="small muted">${esc(fmtDate(b.start))} – ${esc(fmtDateY(b.end))} · ${b.days} days${S.sbMeta ? ` · ${S.sbMeta.reports} report${S.sbMeta.reports > 1 ? 's' : ''}, ${S.sbMeta.coveredDays}/${S.sbMeta.days} days covered` : ''}${b.scaled ? ' · a summary report spanning more days than this window was prorated by day' : ''}.</p>
+        </div></div>
+      </div>
+      <div class="card mt"><div class="card-h"><h3>Campaigns</h3></div><div class="card-b" style="padding:12px 0 0">${table('sbCamps', ccols, b.campaigns, { sortKey: 's' })}</div></div>
+      <div class="card mt"><div class="card-h"><h3>${tab === 'terms' ? 'Search terms' : 'Keywords & targets'}</h3>${b.hasTerms ? `<span class="spacer"></span><div class="seg"><button class="${tab === 'keywords' ? 'on' : ''}" data-sbtab="keywords">Keywords</button><button class="${tab === 'terms' ? 'on' : ''}" data-sbtab="terms">Search terms</button></div>` : ''}</div>
+        <div class="card-b" style="padding:12px 0 0">${tab === 'terms' ? table('sbTerms', tcols, b.terms, { pageSize: 50, sortKey: 's' }) : table('sbKw', kcols, b.keywords, { pageSize: 50, sortKey: 's' })}</div></div>`;
+  }
+  function pBrands() {
+    $$('[data-sbtab]').forEach((x) => x.addEventListener('click', () => { S.ui.sbTab = x.dataset.sbtab; rerenderView(); }));
+    const b = S.result.sb; if (!b) return; const ks = b.keywords.slice(0, 12); const b2 = chartBase();
+    mkChart('chSbKw', { type: 'bar', data: { labels: ks.map((k) => (k.keyword.length > 30 ? k.keyword.slice(0, 29) + '…' : k.keyword)), datasets: [barDs('Sales', ks.map((k) => k.m.sales), cssVar('--series-1')), barDs('Spend', ks.map((k) => k.m.spend), cssVar('--series-2'))] },
+      options: Object.assign(b2, { indexAxis: 'y', interaction: { mode: 'index', axis: 'y', intersect: false }, plugins: Object.assign(b2.plugins, { tooltip: Object.assign(b2.plugins.tooltip, { callbacks: { title: (it) => ks[it[0].dataIndex].keyword, label: (c) => ` ${c.dataset.label}: ${money(c.parsed.x)}`, afterBody: (it) => { const k = ks[it[0].dataIndex]; return [`ACOS: ${k.m.sales ? pct(k.m.acos) : 'no sales'}`, `Orders: ${k.m.orders.toFixed(0)}`]; } } }) }),
+        scales: { x: { grid: { color: cssVar('--grid') }, border: { display: false }, beginAtZero: true, ticks: { callback: (v) => moneyTick(v) } }, y: { grid: { display: false }, border: { color: cssVar('--axis') } } } }) });
+  }
+
+  // ------------------------------------------------------------ TRENDS & HISTORY
   function vTrends() {
+    const spW = weekly('sp'); const sbW = weekly('sb'); const rg = historyRange();
+    const weeks = [...new Set(spW.concat(sbW).map((w) => w.week))].sort();
+    const by = (list) => new Map(list.map((w) => [w.week, w.m]));
+    const spM = by(spW); const sbM = by(sbW);
+    const hist = weeks.length ? `<div class="card"><div class="card-h"><h3>Weekly timeline</h3><span class="sub">all uploaded reports · ${fmtDate(rg.start)} – ${fmtDateY(rg.end)} · weeks start Monday</span></div><div class="card-b">
+        <div class="grid ${sbW.length ? 'g-2' : ''}" style="gap:20px">
+          <div><div class="tl-h"><b>Sponsored Products</b>${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="chart-wrap sm"><canvas id="chTlSp"></canvas></div></div>
+          ${sbW.length ? `<div><div class="tl-h"><b>Sponsored Brands</b>${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="chart-wrap sm"><canvas id="chTlSb"></canvas></div></div>` : ''}
+        </div>
+        <div class="tl-h" style="margin-top:18px"><b>ACOS by week</b>${legend([['Sponsored Products', cssVar('--series-7')]].concat(sbW.length ? [['Sponsored Brands', cssVar('--series-3')]] : []).concat([['Target', cssVar('--text-3')]]))}</div><div class="chart-wrap sm"><canvas id="chTlAcos"></canvas></div>
+      </div></div>
+      <div class="card mt"><div class="card-h"><h3>Week by week</h3></div><div class="card-b" style="padding:12px 0 0">${table('weeks', [
+        { k: 'w', label: 'Week of', sv: (w) => w, f: (w) => `<b>${fmtDateY(w)}</b>` },
+        { k: 'ss', label: 'SP spend', n: true, f: (w) => (spM.get(w) ? money(spM.get(w).spend) : '—') }, { k: 'sa', label: 'SP sales', n: true, f: (w) => (spM.get(w) ? money(spM.get(w).sales) : '—') }, { k: 'sc', label: 'SP ACOS', n: true, f: (w) => (spM.get(w) ? acosHtml(spM.get(w)) : '—') },
+        { k: 'so', label: 'SP orders', n: true, f: (w) => (spM.get(w) ? int(spM.get(w).orders) : '—') },
+      ].concat(sbW.length ? [{ k: 'bs', label: 'SB spend', n: true, f: (w) => (sbM.get(w) ? money(sbM.get(w).spend) : '—') }, { k: 'ba', label: 'SB sales', n: true, f: (w) => (sbM.get(w) ? money(sbM.get(w).sales) : '—') }, { k: 'bc', label: 'SB ACOS', n: true, f: (w) => (sbM.get(w) ? acosHtml(sbM.get(w)) : '—') }] : []), weeks.slice().reverse(), { maxH: 420 })}</div></div>` : '';
+    if (!S.period) return hist;
     const ps = S.periods.filter((p) => p.summary).slice().reverse();
     const cols = [
       { k: 'p', label: 'Period', f: (p) => `<b>${esc(periodLabel(p))}</b>${p.id === S.period.id ? ' <span class="tag brand">viewing</span>' : ''}` },
@@ -655,22 +832,37 @@
       { k: 'cv', label: 'CVR', n: true, f: (p) => pct(p.summary.cvr) }, { k: 'h', label: 'Health', n: true, f: (p) => (p.summary.health !== undefined ? p.summary.health : '—') },
       { k: 'x', label: '', f: (p) => (p.id === S.period.id ? '' : `<button class="btn sm" data-open-period="${p.id}">Open</button>`) },
     ];
-    if (ps.length < 2) return `<div class="card"><div class="empty"><div class="ic">${icon('trends')}</div><h3>Trends start with your second upload</h3><p>Upload every 14 days. From the second period on, this page compares spend, sales, ACOS and account health across periods, and the KPI tiles show change against the prior period.</p>${isAdmin() ? `<button class="btn primary" data-view-go="upload">${icon('upload')} Upload next period</button>` : ''}</div></div>
+    if (ps.length < 2) return hist + (hist ? '<div class="card mt">' : '<div class="card">') + `<div class="empty"><div class="ic">${icon('trends')}</div><h3>Period comparisons start with your second upload</h3><p>${hist ? 'The weekly timeline above uses every report in the history. ' : ''}From the second bulk-file upload on, this page also compares spend, sales, ACOS and account health across upload periods.${hist ? '' : ' Add past search term reports under Upload Data → Past reports to see a weekly timeline here now.'}</p>${isAdmin() ? `<button class="btn primary" data-view-go="upload">${icon('upload')} Upload data</button>` : ''}</div></div>
       <div class="card mt">${table('periods', cols, ps.slice().reverse())}</div>`;
-    return `<div class="grid g-2"><div class="card"><div class="card-h"><h3>Spend & sales by period</h3><span class="spacer"></span>${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="card-b"><div class="chart-wrap"><canvas id="chTrend1"></canvas></div></div></div>
+    return hist + `<div class="grid g-2 mt"><div class="card"><div class="card-h"><h3>Spend & sales by upload period</h3><span class="spacer"></span>${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="card-b"><div class="chart-wrap"><canvas id="chTrend1"></canvas></div></div></div>
       <div class="card"><div class="card-h"><h3>ACOS by period</h3><span class="spacer"></span>${legend([['ACOS', cssVar('--series-7')], ['Target', cssVar('--text-3')]])}</div><div class="card-b"><div class="chart-wrap"><canvas id="chTrend2"></canvas></div></div></div></div>
       <div class="grid g-2 mt"><div class="card"><div class="card-h"><h3>Orders by period</h3></div><div class="card-b"><div class="chart-wrap sm"><canvas id="chTrend3"></canvas></div></div></div>
       <div class="card"><div class="card-h"><h3>Account health by period</h3></div><div class="card-b"><div class="chart-wrap sm"><canvas id="chTrend4"></canvas></div></div></div></div>
       <div class="card mt"><div class="card-h"><h3>All periods</h3></div><div class="card-b" style="padding:12px 0 0">${table('periods', cols, ps.slice().reverse())}</div></div>`;
   }
   function pTrends() {
+    const money$ = { callbacks: { label: (c) => ` ${c.dataset.label}: ${money(c.parsed.y)}` } };
+    const tgt = (S.client.settings && S.client.settings.targetAcos) || E.DEFAULT_SETTINGS.targetAcos;
+    const spW = weekly('sp'); const sbW = weekly('sb');
+    const weeks = [...new Set(spW.concat(sbW).map((w) => w.week))].sort();
+    if (weeks.length) {
+      const lab = weeks.map((w) => fmtDate(w));
+      const series = (list) => { const mp = new Map(list.map((w) => [w.week, w.m])); return weeks.map((w) => mp.get(w) || null); };
+      const sp = series(spW); const sb = series(sbW);
+      const bars = (id, ms) => { const b = chartBase(); mkChart(id, { type: 'bar', data: { labels: lab, datasets: [barDs('Sales', ms.map((m) => (m ? +m.sales.toFixed(2) : null)), cssVar('--series-1'), { borderWidth: { top: 2 } }), barDs('Spend', ms.map((m) => (m ? +m.spend.toFixed(2) : null)), cssVar('--series-2'), { borderWidth: { top: 2 } })] }, options: Object.assign(b, { plugins: Object.assign(b.plugins, { tooltip: Object.assign(b.plugins.tooltip, money$) }), scales: Object.assign(b.scales, { y: Object.assign(b.scales.y, { ticks: { callback: (v) => moneyTick(v) } }) }) }) }); };
+      bars('chTlSp', sp); if (sbW.length) bars('chTlSb', sb);
+      const acos = (ms) => ms.map((m) => (m && m.sales ? +(m.acos * 100).toFixed(1) : null));
+      const b = chartBase();
+      mkChart('chTlAcos', { type: 'line', data: { labels: lab, datasets: [lineDs('Sponsored Products', acos(sp), cssVar('--series-7'), { pointRadius: 3, spanGaps: true })].concat(sbW.length ? [lineDs('Sponsored Brands', acos(sb), cssVar('--series-3'), { pointRadius: 3, spanGaps: true })] : []).concat([lineDs('Target', weeks.map(() => tgt), cssVar('--text-3'), { borderWidth: 1.5, pointHoverRadius: 0, borderDash: [4, 4] })]) },
+        options: Object.assign(b, { plugins: Object.assign(b.plugins, { tooltip: Object.assign(b.plugins.tooltip, { callbacks: { label: (c) => ` ${c.dataset.label}: ${c.parsed.y === null ? '—' : c.parsed.y + '%'}` } }) }), scales: Object.assign(b.scales, { y: Object.assign(b.scales.y, { ticks: { callback: (v) => v + '%' } }) }) }) });
+    }
+    if (!S.period) return;
     const ps = S.periods.filter((p) => p.summary).slice().reverse(); if (ps.length < 2) return;
     const labels = ps.map((p) => (p.start ? fmtDate(p.start) + '–' + fmtDate(p.end) : periodLabel(p)));
-    const money$ = { callbacks: { label: (c) => ` ${c.dataset.label}: ${money(c.parsed.y)}` } };
     let b = chartBase();
     mkChart('chTrend1', { type: 'bar', data: { labels, datasets: [barDs('Sales', ps.map((p) => p.summary.sales), cssVar('--series-1'), { borderWidth: { top: 2 } }), barDs('Spend', ps.map((p) => p.summary.spend), cssVar('--series-2'), { borderWidth: { top: 2 } })] }, options: Object.assign(b, { plugins: Object.assign(b.plugins, { tooltip: Object.assign(b.plugins.tooltip, money$) }), scales: Object.assign(b.scales, { y: Object.assign(b.scales.y, { ticks: { callback: (v) => moneyTick(v) } }) }) }) });
-    b = chartBase(); const t = (S.client.settings && S.client.settings.targetAcos) || E.DEFAULT_SETTINGS.targetAcos;
-    mkChart('chTrend2', { type: 'line', data: { labels, datasets: [lineDs('ACOS', ps.map((p) => +(p.summary.acos * 100).toFixed(1)), cssVar('--series-7'), { pointRadius: 4 }), lineDs('Target', ps.map(() => t), cssVar('--text-3'), { borderWidth: 1.5, pointHoverRadius: 0 })] }, options: Object.assign(b, { plugins: Object.assign(b.plugins, { tooltip: Object.assign(b.plugins.tooltip, { callbacks: { label: (c) => ` ${c.dataset.label}: ${c.parsed.y}%` } }) }), scales: Object.assign(b.scales, { y: Object.assign(b.scales.y, { ticks: { callback: (v) => v + '%' } }) }) }) });
+    b = chartBase();
+    mkChart('chTrend2', { type: 'line', data: { labels, datasets: [lineDs('ACOS', ps.map((p) => +(p.summary.acos * 100).toFixed(1)), cssVar('--series-7'), { pointRadius: 4 }), lineDs('Target', ps.map(() => tgt), cssVar('--text-3'), { borderWidth: 1.5, pointHoverRadius: 0 })] }, options: Object.assign(b, { plugins: Object.assign(b.plugins, { tooltip: Object.assign(b.plugins.tooltip, { callbacks: { label: (c) => ` ${c.dataset.label}: ${c.parsed.y}%` } }) }), scales: Object.assign(b.scales, { y: Object.assign(b.scales.y, { ticks: { callback: (v) => v + '%' } }) }) }) });
     b = chartBase();
     mkChart('chTrend3', { type: 'bar', data: { labels, datasets: [barDs('Orders', ps.map((p) => p.summary.orders), cssVar('--series-1'), { borderWidth: { top: 2 } })] }, options: b });
     b = chartBase();
@@ -690,14 +882,17 @@
       ['placement', 'Placement adjustments', 'Shifted bid boosts toward the placements that convert.'],
       ['budget', 'Budget changes', 'Funded profitable campaigns that were running out of budget.'],
       ['productAd', 'Product ad changes', 'Paused products losing money in shared ad groups.'],
+      ['sbBid', 'Sponsored Brands bids', 'Moved SB keyword bids toward the target ACOS.'],
+      ['sbPause', 'Sponsored Brands pauses', 'Paused SB keywords spending without orders.'],
+      ['sbNegative', 'Sponsored Brands negatives', 'Blocked SB searches that spent without converting.'],
     ].filter(([k]) => cnt(k));
     return `<div class="toolbar no-print"><span class="muted small">A client-ready summary of this period. Use Print to save it as a PDF.</span><span class="spacer"></span><button class="btn" data-act="export-plan">${icon('file')} Export plan (.xlsx)</button><button class="btn primary" data-act="print">${icon('print')} Print / Save PDF</button></div>
     <div class="report">
       <div class="report-head"><img src="/img/logo-white.png" alt="PRIME AMZ" style="height:58px;width:auto;position:relative;z-index:1"><span style="width:1px;align-self:stretch;background:rgba(255,255,255,.25);position:relative;z-index:1"></span>
-        <div style="position:relative;z-index:1"><h2>${esc(S.client.name)}: Advertising Performance Review</h2><p>Sponsored Products · ${esc(periodLabel(S.period))} · Prepared by PRIME AMZ · Ads Intelligence</p></div></div>
+        <div style="position:relative;z-index:1"><h2>${esc(S.client.name)}: Advertising Performance Review</h2><p>${r.sb ? 'Sponsored Products & Sponsored Brands' : 'Sponsored Products'} · ${esc(winLabel() || periodLabel(S.period))} · Prepared by PRIME AMZ · Ads Intelligence</p></div></div>
       <div class="report-body">
         <h3>Performance at a glance</h3>
-        ${kpiTiles(r, S.prev)}
+        ${kpiTiles(r, compareBase())}
         ${r.daily.length ? `<h3>Daily sales and spend</h3><div style="display:flex;justify-content:flex-end;margin-bottom:6px">${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="chart-wrap sm"><canvas id="chRep"></canvas></div>` : ''}
         <h3>Summary</h3>
         <div class="ai-box">${esc(ai || ruleSummary())}</div>
@@ -706,8 +901,10 @@
         ${changes.length ? `<h3>Optimisations this cycle</h3><div class="change-list">${changes.map(([k, t, d]) => `<div class="change-item"><b class="num" style="color:var(--brand)">${cnt(k)}</b><div><strong>${t}</strong>${d}</div></div>`).join('')}</div>` : ''}
         <h3>Campaign performance</h3>
         <div class="table-wrap" style="border:1px solid var(--border)"><table class="t"><thead><tr><th>Campaign</th><th class="n">Spend</th><th class="n">Sales</th><th class="n">ACOS</th><th class="n">ROAS</th><th class="n">Orders</th></tr></thead><tbody>${r.campaigns.map((c) => `<tr><td class="name">${esc(c.name)}</td><td class="n">${money(c.m.spend)}</td><td class="n">${money(c.m.sales)}</td><td class="n">${acosHtml(c.m)}</td><td class="n">${c.m.roas.toFixed(2)}</td><td class="n">${int(c.m.orders)}</td></tr>`).join('')}</tbody></table></div>
+        ${r.sb ? `<h3>Sponsored Brands</h3>${sbSnapshot(r).replace('<div class="card mt">', '<div class="card">').replace(/<a data-view-go[^]*?<\/a>/, '')}
+        <div class="table-wrap" style="border:1px solid var(--border);margin-top:12px"><table class="t"><thead><tr><th>Keyword</th><th class="n">Spend</th><th class="n">Sales</th><th class="n">ACOS</th><th class="n">Orders</th><th class="n">New-to-brand</th></tr></thead><tbody>${r.sb.keywords.slice(0, 8).map((k) => `<tr><td><b>${esc(k.keyword)}</b> <span class="small muted">${esc(k.matchType.toLowerCase())}</span></td><td class="n">${money(k.m.spend)}</td><td class="n">${money(k.m.sales)}</td><td class="n">${acosHtml(k.m)}</td><td class="n">${int(k.m.orders)}</td><td class="n">${k.ntbPct ? pct(k.ntbPct, 0) : '—'}</td></tr>`).join('')}</tbody></table></div>` : ''}
         ${top.length ? `<h3>Top converting customer searches</h3><div class="table-wrap" style="border:1px solid var(--border)"><table class="t"><thead><tr><th>Search term</th><th class="n">Clicks</th><th class="n">Spend</th><th class="n">Sales</th><th class="n">ACOS</th></tr></thead><tbody>${top.map((t) => `<tr><td><b>${esc(t.term)}</b></td><td class="n">${int(t.m.clicks)}</td><td class="n">${money(t.m.spend)}</td><td class="n">${money(t.m.sales)}</td><td class="n">${acosHtml(t.m)}</td></tr>`).join('')}</tbody></table></div>` : ''}
-        <p class="small muted" style="margin-top:26px">Report generated ${new Date().toLocaleDateString('en-US', { dateStyle: 'medium' })} · Target ACOS ${r.settings.targetAcos}% · Source: Amazon Ads bulk file and Sponsored Products search term report.</p>
+        <p class="small muted" style="margin-top:26px">Report generated ${new Date().toLocaleDateString('en-US', { dateStyle: 'medium' })} · Target ACOS ${r.settings.targetAcos}% · Source: Amazon Ads bulk file, Sponsored Products search term ${r.window.mode === 'window' ? `reports (last ${r.window.days} days)` : 'report'}${r.sb ? ' and Sponsored Brands report' : ''}.</p>
       </div>
     </div>`;
   }
@@ -717,50 +914,115 @@
   }
 
   // ------------------------------------------------------------ UPLOAD
+  const KIND_LABEL = { bulk: 'Bulk file', st: 'SP search term report', sb: 'Sponsored Brands report' };
+  const sumSpend = (rows) => rows.reduce((a, r) => E.addM(a, r.m), E.emptyM());
+  function fileDesc(f) {
+    if (f.kind === 'bulk') { const sbN = f.sb ? f.sb.entities.filter((e) => /keyword|targeting/i.test(e.entity)).length : 0; return `${f.entities.length} rows · ${new Set(f.entities.filter((e) => e.entity === 'Campaign').map((e) => e.campaignId)).size} SP campaigns${f.embeddedST ? ` · ${f.embeddedST.length} search-term rows` : ''}${sbN ? ` · ${sbN} SB keywords` : ''}`; }
+    return `${f.kind === 'sb' ? (f.hasTerms ? 'SB search terms' : 'SB keywords') + ' · ' : ''}${int(f.rows.length)} rows · ${f.startDate ? `${fmtDateY(f.startDate)} – ${fmtDateY(f.endDate)}` : 'no dates'}`;
+  }
+  function coverageStrip() {
+    const rg = historyRange(); if (!rg) return '';
+    const n = 91; const end = rg.end; const start = E.addDays(end, -(n - 1));
+    const row = (type) => {
+      const set = new Set();
+      S.reports.filter((r) => r.type === type).forEach((r) => { for (let d = r.start > start ? r.start : start; d <= r.end && d <= end; d = E.addDays(d, 1)) set.add(d); });
+      let cells = ''; for (let i = 0; i < n; i++) { const d = E.addDays(start, i); cells += `<i class="${set.has(d) ? 'on ' + type : ''}" title="${fmtDateY(d)}${set.has(d) ? '' : ' · no report'}"></i>`; }
+      return `<div class="cov-row"><span>${REPORT_LABEL[type]}</span><div class="cov-cells">${cells}</div><b class="num">${set.size}<small> / ${n} days</small></b></div>`;
+    };
+    return `<div class="cov">${row('sp')}${row('sb')}<div class="cov-axis"><span>${fmtDateY(start)}</span><span>${fmtDateY(end)}</span></div></div>`;
+  }
+  function historyCard() {
+    const admin = isAdmin();
+    const cols = [
+      { k: 't', label: 'Report', sv: (r) => r.type, f: (r) => `<span class="tag ${r.type === 'sb' ? 'info' : 'brand'}">${REPORT_LABEL[r.type]}</span><small class="trunc muted" style="max-width:260px" title="${esc(r.fileName)}">${esc(r.fileName || '—')}</small>` },
+      { k: 'd', label: 'Dates', sv: (r) => r.start, f: (r) => `${fmtDate(r.start)} – ${fmtDateY(r.end)}<small class="muted">${r.days} day${r.days === 1 ? '' : 's'}</small>` },
+      { k: 'n', label: 'Rows', n: true, sv: (r) => r.rows, f: (r) => int(r.rows) },
+      { k: 's', label: 'Spend', n: true, sv: (r) => r.total.spend, f: (r) => money(r.total.spend) },
+      { k: 'sa', label: 'Sales', n: true, sv: (r) => r.total.sales, f: (r) => money(r.total.sales) },
+      { k: 'a', label: 'ACOS', n: true, sv: (r) => (r.total.sales ? r.total.spend / r.total.sales : 1e9), f: (r) => acosHtml(E.derive(Object.assign(E.emptyM(), r.total))) },
+      { k: 'u', label: 'Added', sv: (r) => r.uploadedAt, f: (r) => `${new Date(r.uploadedAt).toLocaleDateString()}<small class="muted">${r.periodId ? 'with a period' : 'past report'}</small>` },
+    ].concat(admin ? [{ k: 'x', label: '', f: (r) => `<button class="btn sm danger" data-del-report="${r.id}" aria-label="Delete report">${icon('trash')}</button>` }] : []);
+    return `<div class="card mt"><div class="card-h"><h3>${icon('calendar').replace('<svg', '<svg width="16" height="16" style="color:var(--brand)"')} Report history</h3><span class="sub">${S.reports.length} report${S.reports.length === 1 ? '' : 's'} · used by the 7 / 14 / 30 / 60 / 90-day windows and the weekly timeline</span></div>
+      <div class="card-b">${S.reports.length ? coverageStrip() : '<p class="muted small" style="margin:0">No reports yet. Search term and Sponsored Brands reports uploaded with a period, or on their own as past reports, appear here.</p>'}</div>
+      ${S.reports.length ? `<div class="card-b" style="padding:0">${table('history', cols, S.reports, { sortKey: 'd', maxH: 460 })}</div>` : ''}</div>`;
+  }
   function vUpload() {
     if (!S.client) return emptyState('Create a client first', 'Each client account keeps its own upload history and settings.', '<button class="btn primary" data-act="new-client">+ Create client</button>');
-    const u = S.upload;
-    const zone = (k, title, hint) => { const f = u[k]; return `<label class="drop ${f ? 'done' : ''}" data-drop="${k}"><input type="file" accept=".xlsx,.xls,.csv" data-file="${k}"><div class="ic">${f ? icon('check') : icon('upload')}</div><h4>${f ? esc(f.fileName) : title}</h4><p>${f ? (f.kind === 'bulk' ? `${f.entities.length} rows · ${new Set(f.entities.filter((e) => e.entity === 'Campaign').map((e) => e.campaignId)).size} SP campaigns${f.embeddedST ? ` · ${f.embeddedST.length} search-term rows` : ''}` : `${f.rows.length} rows · ${fmtDateY(f.startDate)} – ${fmtDateY(f.endDate)}`) : hint}</p></label>`; };
+    const u = S.upload; const full = u.mode !== 'reports';
+    const zone = (k, title, hint, opt) => { const f = u[k]; return `<label class="drop ${f ? 'done' : ''}" data-drop="${k}"><input type="file" accept=".xlsx,.xls,.csv" data-file="${k}"><div class="ic">${f ? icon('check') : icon(k === 'sb' ? 'brands' : 'upload')}</div><h4>${f ? esc(f.fileName) : title}${!f && opt ? ' <span class="opt">optional</span>' : ''}</h4><p>${f ? fileDesc(f) : hint}</p></label>`; };
     const st = u.st; const lbl = u.label !== undefined ? u.label : (st && st.startDate ? `${fmtDate(st.startDate)} – ${fmtDateY(st.endDate)}` : '');
-    return `<div class="grid g-main">
-      <div class="card"><div class="card-h"><h3>Upload period data for ${esc(S.client.name)}</h3></div><div class="card-b">
-        <div class="grid g-2">${zone('bulk', 'Bulk operations file', 'Amazon Ads → Bulk operations → download (.xlsx). Required.')}${zone('st', 'Search term report', 'Sponsored Products → Search term report (.xlsx or .csv). Recommended.')}</div>
+    const seg = `<div class="seg" role="tablist">${[['full', 'Full review · bulk + reports'], ['reports', 'Past reports only']].map(([k, l]) => `<button class="${u.mode === k ? 'on' : ''}" data-upmode="${k}">${l}</button>`).join('')}</div>`;
+    let body; let side;
+    if (full) {
+      body = `<div class="grid g-3">${zone('bulk', 'Bulk operations file', 'Amazon Ads → Bulk operations (.xlsx). Required.')}${zone('st', 'SP search term report', 'Sponsored Products → Search term (.xlsx or .csv). Recommended.', true)}${zone('sb', 'Sponsored Brands report', 'Sponsored Brands → Keyword or Search term (.xlsx or .csv).', true)}</div>
         <div class="form-grid" style="margin-top:18px">
           <div class="field"><label>Period label</label><input class="input" id="upLabel" value="${esc(lbl)}" placeholder="e.g. Dec 1 – Dec 14, 2026"></div>
           <div class="field"><label>Start date</label><input class="input" type="date" id="upStart" value="${esc((st && st.startDate) || u.start || '')}"></div>
           <div class="field"><label>End date</label><input class="input" type="date" id="upEnd" value="${esc((st && st.endDate) || u.end || '')}"></div>
         </div>
-        <div style="display:flex;gap:10px;margin-top:18px;align-items:center"><button class="btn primary" id="upGo" ${u.bulk ? '' : 'disabled'}>${icon('sparkle')} Analyze & save period</button>${u.bulk || u.st ? '<button class="btn ghost" id="upReset">Clear</button>' : ''}<span class="small muted" id="upMsg"></span></div>
-      </div></div>
-      <div class="card"><div class="card-h"><h3>Every 14 days</h3></div><div class="card-b"><ol class="steps">
-        <li>In Amazon Ads, go to Bulk operations. Choose the last 14 days, tick "Sponsored Products" and "Search term data", and download.</li>
-        <li>Download the Sponsored Products Search term report for the same 14 days (Daily or Summary).</li>
-        <li>Drop both files here and press Analyze. Files are read in your browser. Only the parsed data is stored, per client.</li>
+        <div style="display:flex;gap:10px;margin-top:18px;align-items:center"><button class="btn primary" id="upGo" ${u.bulk ? '' : 'disabled'}>${icon('sparkle')} Analyze & save period</button>${u.bulk || u.st || u.sb ? '<button class="btn ghost" id="upReset">Clear</button>' : ''}<span class="small muted">${u.bulk ? '' : 'Add the bulk file to continue.'}</span></div>`;
+      side = `<div class="card"><div class="card-h"><h3>Every 14 days</h3></div><div class="card-b"><ol class="steps">
+        <li>In Amazon Ads, go to Bulk operations. Choose the last 14 days, tick "Sponsored Products", "Sponsored Brands" and "Search term data", and download.</li>
+        <li>Download the Sponsored Products Search term report, and the Sponsored Brands Keyword report, for the same days.</li>
+        <li>Drop the files here and press Analyze. Files are read in your browser. Only the parsed data is stored, per client.</li>
         <li>Review the Action Plan, adjust any values, then download the bulk file.</li>
         <li>Upload it in Amazon Ads → Bulk operations → Upload. Check the processing report for errors.</li>
-      </ol><p class="small muted" style="margin-top:14px">Files are detected automatically: drop them in either box.</p></div></div>
-    </div>`;
+      </ol><p class="small muted" style="margin-top:14px">Files are detected automatically: drop them in any box. The two reports also go into the report history.</p></div></div>`;
+    } else {
+      const rows = u.staged.map((f, i) => { const m = sumSpend(f.rows); const ov = S.reports.filter((r) => r.type === (f.kind === 'st' ? 'sp' : 'sb') && overlaps(r, f.startDate, f.endDate)).length;
+        return `<tr><td><span class="tag ${f.kind === 'sb' ? 'info' : 'brand'}">${f.kind === 'sb' ? 'Sponsored Brands' : 'SP search terms'}</span><small class="trunc muted" style="max-width:280px">${esc(f.fileName)}</small></td><td>${fmtDate(f.startDate)} – ${fmtDateY(f.endDate)}<small class="muted">${E.daysBetween(f.startDate, f.endDate)} days</small></td><td class="n">${int(f.rows.length)}</td><td class="n">${money(m.spend)}</td><td class="n">${money(m.sales)}</td><td>${ov ? `<span class="tag warn" title="For days both cover, this newer upload is used">Overlaps ${ov} report${ov > 1 ? 's' : ''}</span>` : '<span class="tag good">New dates</span>'}</td><td><button class="btn sm ghost" data-unstage="${i}" aria-label="Remove">✕</button></td></tr>`; }).join('');
+      body = `<label class="drop" data-drop="staged"><input type="file" accept=".xlsx,.xls,.csv" multiple data-file="staged"><div class="ic">${icon('calendar')}</div><h4>Drop past report files</h4><p>Sponsored Products search term and Sponsored Brands keyword / search term reports. Any date range (daily, weekly or monthly), several files at once. No bulk file needed.</p></label>
+        ${u.staged.length ? `<div class="table-wrap mt" style="border:1px solid var(--border)"><table class="t"><thead><tr><th>Report</th><th>Dates</th><th class="n">Rows</th><th class="n">Spend</th><th class="n">Sales</th><th>History</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+        <div style="display:flex;gap:10px;margin-top:16px;align-items:center"><button class="btn primary" id="repGo">${icon('upload')} Add ${u.staged.length} report${u.staged.length > 1 ? 's' : ''} to history</button><button class="btn ghost" id="repReset">Clear</button></div>` : ''}`;
+      side = `<div class="card"><div class="card-h"><h3>How past reports are used</h3></div><div class="card-b"><ol class="steps">
+        <li>Upload as many past reports as you have. Each one is stored by date in this client's report history.</li>
+        <li>Pick Last 7, 14, 30, 60 or 90 days in the top bar. The search terms, target bids, budgets, Sponsored Brands keywords and AI summaries then use every report in that window.</li>
+        <li>Where two reports cover the same day, the newer upload is used. A monthly summary report is spread evenly across its days.</li>
+        <li>The bulk file still comes from the latest full review: its IDs and current bids are what the changes are written against.</li>
+      </ol></div></div>`;
+    }
+    return `<div class="grid g-main">
+      <div class="card"><div class="card-h"><h3>Upload data for ${esc(S.client.name)}</h3><span class="spacer"></span>${seg}</div><div class="card-b">${body}</div></div>
+      ${side}
+    </div>${historyCard()}`;
   }
   function pUpload() {
-    $$('[data-file]').forEach((inp) => inp.addEventListener('change', () => { if (inp.files[0]) readFile(inp.files[0]); }));
+    $$('[data-upmode]').forEach((b) => b.addEventListener('click', () => { S.upload.mode = b.dataset.upmode; rerenderView(); }));
+    $$('[data-file]').forEach((inp) => inp.addEventListener('change', async () => { for (const f of [...inp.files]) await readFile(f, true); rerenderView(); }));
     $$('[data-drop]').forEach((z) => {
       z.addEventListener('dragover', (e) => { e.preventDefault(); z.classList.add('over'); });
       z.addEventListener('dragleave', () => z.classList.remove('over'));
-      z.addEventListener('drop', (e) => { e.preventDefault(); z.classList.remove('over'); [...e.dataTransfer.files].forEach(readFile); });
+      z.addEventListener('drop', async (e) => { e.preventDefault(); z.classList.remove('over'); for (const f of [...e.dataTransfer.files]) await readFile(f, true); rerenderView(); });
     });
     const lab = $('#upLabel'); if (lab) lab.addEventListener('input', () => { S.upload.label = lab.value; });
     ['upStart', 'upEnd'].forEach((id) => { const el = $('#' + id); if (el) el.addEventListener('change', () => { S.upload[id === 'upStart' ? 'start' : 'end'] = el.value; }); });
     const go = $('#upGo'); if (go) go.addEventListener('click', savePeriod);
-    const rs = $('#upReset'); if (rs) rs.addEventListener('click', () => { S.upload = {}; rerenderView(); });
+    const rs = $('#upReset'); if (rs) rs.addEventListener('click', () => { S.upload = { mode: 'full', staged: S.upload.staged, clientId: S.upload.clientId }; rerenderView(); });
+    const rg = $('#repGo'); if (rg) rg.addEventListener('click', saveReports);
+    const rr = $('#repReset'); if (rr) rr.addEventListener('click', () => { S.upload.staged = []; rerenderView(); });
+    $$('[data-unstage]').forEach((b) => b.addEventListener('click', () => { S.upload.staged.splice(+b.dataset.unstage, 1); rerenderView(); }));
+    $$('[data-del-report]').forEach((b) => b.addEventListener('click', async () => {
+      const r = S.reports.find((x) => x.id === b.dataset.delReport); if (!r) return;
+      if (!confirm(`Delete ${REPORT_LABEL[r.type]} report ${r.fileName || ''} (${r.start} – ${r.end}) from the history?`)) return;
+      try { await api('DELETE', `/api/clients/${S.client.id}/reports/${r.id}`); delete S.repCache[r.id]; await refreshReports(); toast('Report deleted'); render(); } catch (e) { toast(e.message, true); }
+    }));
   }
-  async function readFile(file) {
+  async function refreshReports() { S.reports = await api('GET', `/api/clients/${S.client.id}/reports`); await analyzeCurrent(); }
+  async function readFile(file, quiet) {
     try {
       const buf = await file.arrayBuffer();
       const wb = XLSX.read(buf, { type: 'array', cellDates: true });
       const parsed = E.parseWorkbook(XLSX, wb, file.name);
-      S.upload[parsed.kind] = parsed; delete S.upload.label;
-      toast(`${parsed.kind === 'bulk' ? 'Bulk file' : 'Search term report'} detected: ${file.name}`);
-      rerenderView();
+      const u = S.upload;
+      if (u.mode === 'reports') {
+        if (parsed.kind === 'bulk') throw new Error(`${file.name} is a bulk file. Switch to "Full review" to upload it.`);
+        if (!parsed.startDate) throw new Error(`${file.name} has no Start/End Date columns. Download the report again with the Daily or Summary time unit.`);
+        if (!parsed.rows.length) throw new Error(`${file.name} has no data rows.`);
+        if (u.staged.some((x) => x.fileName === parsed.fileName && x.startDate === parsed.startDate && x.endDate === parsed.endDate)) { toast(`${file.name} is already in the list`); return; }
+        u.staged.push(parsed);
+      } else { u[parsed.kind] = parsed; delete u.label; }
+      toast(`${KIND_LABEL[parsed.kind]} detected: ${file.name}`);
+      if (!quiet) rerenderView();
     } catch (e) { toast(e.message, true); }
   }
   async function savePeriod() {
@@ -771,12 +1033,27 @@
       const m = res.total;
       const start = $('#upStart').value || (u.st && u.st.startDate) || ''; const end = $('#upEnd').value || (u.st && u.st.endDate) || '';
       const summary = { spend: m.spend, sales: m.sales, orders: m.orders, clicks: m.clicks, impressions: m.impressions, units: m.units, acos: m.acos === Infinity ? 0 : m.acos, roas: m.roas, cpc: m.cpc, ctr: m.ctr, cvr: m.cvr, aov: m.aov, health: res.health, recs: res.recs.length, wasted: res.wastedSpend };
-      const p = await api('POST', `/api/clients/${S.client.id}/periods`, { label: $('#upLabel').value.trim(), start, end, files: { bulk: u.bulk.fileName, st: u.st ? u.st.fileName : null }, bulk: u.bulk, st: u.st || null, summary });
-      S.upload = {};
-      S.periods = await api('GET', `/api/clients/${S.client.id}/periods`);
+      if (u.sb && !u.sb.startDate) throw new Error('The Sponsored Brands report has no Start/End Date columns. Download it again with the Daily or Summary time unit.');
+      const p = await api('POST', `/api/clients/${S.client.id}/periods`, { label: $('#upLabel').value.trim(), start, end, files: { bulk: u.bulk.fileName, st: u.st ? u.st.fileName : null, sb: u.sb ? u.sb.fileName : null }, bulk: u.bulk, st: u.st || null, sb: u.sb || null, summary });
+      S.upload = { mode: 'full', staged: [], clientId: S.client.id };
+      [S.periods, S.reports] = await Promise.all([api('GET', `/api/clients/${S.client.id}/periods`), api('GET', `/api/clients/${S.client.id}/reports`)]);
       await selectPeriod(p.id);
       S.view = 'overview'; toast('Period saved and analysed'); render();
     } catch (e) { toast(e.message, true); btn.disabled = false; btn.innerHTML = `${icon('sparkle')} Analyze & save period`; }
+  }
+  async function saveReports() {
+    const btn = $('#repGo'); btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Saving…';
+    let ok = 0;
+    try {
+      while (S.upload.staged.length) {
+        const f = S.upload.staged[0];
+        await api('POST', `/api/clients/${S.client.id}/reports`, { type: f.kind === 'st' ? 'sp' : 'sb', fileName: f.fileName, start: f.startDate, end: f.endDate, currency: f.currency, rows: f.rows });
+        S.upload.staged.shift(); ok++;
+      }
+    } catch (e) { toast(e.message, true); }
+    try { await refreshReports(); } catch (e) { toast(e.message, true); }
+    if (ok) toast(`${ok} report${ok > 1 ? 's' : ''} added to the history${S.winDays ? '' : '. Pick a 7 / 14 / 30-day window in the top bar to use them'}`);
+    render();
   }
 
   // ------------------------------------------------------------ SETTINGS
@@ -792,7 +1069,6 @@
     ['lowImpressions', 'Low-visibility threshold', 'impr.', 'Targets under this many impressions per period get a small bid raise.'],
     ['budgetCapUtil', 'Budget-capped at', '%', 'Average daily spend ÷ budget at or above this counts as budget-capped.'],
     ['placementMaxPct', 'Max placement adjustment', '%', 'Upper limit for placement bid boosts.'],
-    ['lookbackPeriods', 'Search-term lookback', 'periods', 'Pool this many 14-day uploads when deciding negatives and harvests (1 = this period only).'],
   ];
   function vSettings() {
     if (!S.client) return emptyState('No client selected', 'Create a client first.', '<button class="btn primary" data-act="new-client">+ Create client</button>');
@@ -814,7 +1090,6 @@
     $('#setSave').addEventListener('click', async () => {
       const s = Object.assign({}, S.client.settings || {});
       SETTING_FIELDS.forEach(([k]) => { const v = parseFloat($('#set_' + k).value); if (isFinite(v)) s[k] = v; });
-      s.lookbackPeriods = Math.max(1, Math.round(s.lookbackPeriods || 1));
       s.brandTerms = $('#setBrand').value;
       try {
         const c = await api('PUT', `/api/clients/${S.client.id}`, { name: $('#setName').value, settings: s });
@@ -874,6 +1149,12 @@
     else if (act === 'sel-none') { S.result.recs.forEach((r) => { r.selected = false; }); saveDecisions(); rerenderView(); }
   });
   $('#clientSel').addEventListener('change', async (e) => { $('#content').innerHTML = '<div class="loading-screen"><span class="spin"></span></div>'; await selectClient(e.target.value); render(); });
+  $('#winSel').addEventListener('change', async (e) => {
+    S.winDays = +e.target.value; $('#content').innerHTML = '<div class="loading-screen"><span class="spin"></span></div>';
+    try { await analyzeCurrent(); } catch (err) { toast(err.message, true); }
+    render();
+    if (isAdmin() && S.client) { try { const c = await api('PUT', `/api/clients/${S.client.id}`, { settings: Object.assign({}, S.client.settings || {}, { analysisDays: S.winDays }) }); Object.assign(S.client, c); } catch { /* keeps working locally */ } }
+  });
   $('#periodSel').addEventListener('change', async (e) => { $('#content').innerHTML = '<div class="loading-screen"><span class="spin"></span></div>'; await selectPeriod(e.target.value); render(); });
   $('#newClientBtn').addEventListener('click', newClientModal);
   $('#uploadSideBtn').addEventListener('click', () => { S.view = 'upload'; render(); });
