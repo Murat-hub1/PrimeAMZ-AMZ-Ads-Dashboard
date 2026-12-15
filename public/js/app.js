@@ -603,7 +603,8 @@
       <span class="spacer"></span>
       ${admin && S.ui.done !== 'done' ? `<button class="btn sm" data-act="sel-prio">Reset to recommended</button><button class="btn sm ghost" data-act="sel-none">Clear all</button>` : ''}
     </div>
-    <div class="card">${table('recs', cols, list, { rowHtml, empty: 'No recommendations match these filters.' })}</div>
+    ${all.length ? '' : emptyPlanWhy()}
+    <div class="card">${table('recs', cols, list, { rowHtml, empty: all.length ? 'No recommendations match these filters.' : 'No recommendations for this data. See the check above.' })}</div>
     <div class="sticky-bar">
       <div class="stat"><b class="num">${sel.length}</b><span>changes selected</span></div><div class="sep"></div>
       <div class="stat"><b class="num">${money(savingsOf(all), 0)}</b><span>est. waste cut / 14 days</span></div><div class="sep"></div>
@@ -613,6 +614,26 @@
       ${admin ? `<button class="btn" data-act="preview">${icon('eye')} Preview bulk rows</button><button class="btn primary" data-act="download">${icon('download')} Download bulk file</button>` : ''}
     </div>
     <p class="small muted" style="margin-top:14px">Harvested keywords go into one new manual campaign per source ad group (budget ${money(r.settings.harvestBudget, 0)}/day, "Dynamic bids - down only"), advertising the same SKUs. Review the edited values before uploading in Amazon Ads → Bulk operations.</p>`;
+  }
+  /** When the plan is empty, say why: the usual causes are paused campaigns or reports that don't match the bulk file. */
+  function emptyPlanWhy() {
+    const d = S.result.diag; if (!d) return '';
+    const items = []; let cause = '';
+    const st = Object.entries(d.campaignStates).map(([k, n]) => `${n} ${k}`).join(', ');
+    items.push([d.campaigns > 0, `Bulk file: ${d.campaigns} Sponsored Products campaign${d.campaigns === 1 ? '' : 's'}${st ? ` (${st})` : ''}`]);
+    items.push([d.enabledCampaigns > 0, `${d.enabledCampaigns} enabled campaign${d.enabledCampaigns === 1 ? '' : 's'}, ${d.targetsWithBid} enabled keywords / targets with a bid`]);
+    items.push([d.bulkClicks > 0 || d.termClicks > 0, `Performance: ${int(d.bulkClicks)} clicks in the bulk file, ${int(d.termClicks)} clicks in the search term reports`]);
+    items.push([!d.terms || d.termsMatched / d.terms >= 0.5, `Search terms: ${int(d.terms)}, of which ${int(d.termsMatched)} match a campaign and ad group in the bulk file`]);
+    if (!d.campaigns) cause = 'The bulk file has no Sponsored Products campaigns. Download it again in Amazon Ads → Bulk operations with "Sponsored Products" ticked.';
+    else if (!d.enabledCampaigns) cause = 'Every campaign in this bulk file is paused or archived, and changes are only suggested for enabled campaigns. Check that this is a recent bulk file from the right account (marketplace), with enabled campaigns included.';
+    else if (d.bulkClicks === 0 && d.termClicks === 0) cause = 'The bulk file and reports have no clicks for these dates. In Amazon Ads → Bulk operations, pick a date range (e.g. last 30 days) so performance columns are filled, and check the Data window in the top bar.';
+    else if (d.terms && d.termsMatched / d.terms < 0.5) cause = `Most search terms belong to campaigns that are not in this bulk file${d.unmatchedCampaigns.length ? `, e.g. "${esc(d.unmatchedCampaigns[0].name)}"` : ''}. The reports and the bulk file are probably from different accounts or marketplaces (e.g. US reports with a CA bulk file).`;
+    else cause = 'The data looks complete, and every campaign is within the rules: nothing needs to change for these dates. Try a longer Data window in the top bar.';
+    return `<div class="card why"><div class="card-h"><h3>${icon('info').replace('<svg', '<svg width="16" height="16" style="color:var(--brand)"')} Why there are no recommendations</h3></div><div class="card-b">
+      <ul class="why-list">${items.map(([good, t]) => `<li class="${good ? 'ok' : 'bad'}">${icon(good ? 'check' : 'alert')}<span>${t}</span></li>`).join('')}</ul>
+      <p style="margin:12px 0 0"><b>Most likely:</b> ${cause}</p>
+      ${d.unmatchedCampaigns.length && d.termsMatched / Math.max(d.terms, 1) < 0.5 ? `<p class="small muted" style="margin:8px 0 0">Report campaigns not found in the bulk file: ${d.unmatchedCampaigns.map((u) => `"${esc(u.name)}"`).join(', ')}. Bulk file campaigns: ${d.bulkCampaignNames.map((n) => `"${esc(n)}"`).join(', ')}${d.campaigns > 5 ? '…' : ''}.</p>` : ''}
+    </div></div>`;
   }
   /** One short line on the dates the plan is based on (full detail in the tooltip, for the team). */
   function dataBasis() {
@@ -703,10 +724,11 @@
     const sel = selectedForBulk(); const out = E.buildBulkRows(S.result, sel);
     const allRows = out.sheets.flatMap((sh) => sh.rows.map((o) => Object.assign({ _sheet: sh.name }, o)));
     const multi = out.sheets.filter((sh) => sh.rows.length).length > 1;
-    const show = (multi ? ['Product'] : []).concat(['Entity', 'Operation', 'Campaign ID', 'Ad Group ID', 'Keyword ID', 'Product Targeting ID', 'Campaign Name', 'Ad Group Name', 'State', 'Daily Budget', 'SKU', 'Ad Group Default Bid', 'Bid', 'Keyword Text', 'Match Type', 'Bidding Strategy', 'Placement', 'Percentage', 'Product Targeting Expression']).filter((h) => out.sheets.some((sh) => sh.headers.includes(h)));
+    const show = (multi ? ['Product'] : []).concat(['Entity', 'Operation', 'Campaign ID', 'Ad Group ID', 'Keyword ID', 'Product Targeting ID', 'Campaign Name', 'Ad Group Name', 'State', 'Daily Budget', 'SKU', 'Ad Group Default Bid', 'Bid', 'Keyword Text', 'Match Type', 'Bidding Strategy', 'Placement', 'Percentage', 'Product Targeting Expression']).filter((h) => out.sheets.some((sh) => sh.headers.some((x) => x.toLowerCase() === h.toLowerCase())));
+    const cell = (o, h) => { const k = Object.keys(o).find((x) => x.toLowerCase() === h.toLowerCase()); return k === undefined ? '' : o[k]; };
     const byE = {}; allRows.forEach((o) => { const k = `${multi && o._sheet !== 'Sponsored Products Campaigns' ? 'SB ' : ''}${o.Operation} ${o.Entity}`; byE[k] = (byE[k] || 0) + 1; });
     modal(`Bulk file preview · ${out.total} rows`, `<div class="toolbar">${Object.entries(byE).map(([k, v]) => `<span class="tag brand">${esc(k)}: ${v}</span>`).join('')}</div>
-      <div class="table-wrap" style="max-height:56vh;border:1px solid var(--border)"><table class="t"><thead><tr>${show.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${allRows.map((o) => `<tr>${show.map((h) => `<td class="${['Bid', 'Percentage', 'Daily Budget', 'Ad Group Default Bid'].includes(h) ? 'n' : ''}"><span class="trunc" style="max-width:200px">${esc(o[h])}</span></td>`).join('')}</tr>`).join('')}</tbody></table></div>
+      <div class="table-wrap" style="max-height:56vh;border:1px solid var(--border)"><table class="t"><thead><tr>${show.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${allRows.map((o) => `<tr>${show.map((h) => `<td class="${['Bid', 'Percentage', 'Daily Budget', 'Ad Group Default Bid'].includes(h) ? 'n' : ''}"><span class="trunc" style="max-width:200px">${esc(cell(o, h))}</span></td>`).join('')}</tr>`).join('')}</tbody></table></div>
       <p class="small muted">${out.sheets.filter((sh) => sh.rows.length).map((sh) => `Sheet "${esc(sh.name)}" (${sh.rows.length} rows, ${sh.headers.length} columns)`).join(' · ')} · Amazon's own bulk template columns · IDs saved as text. New campaigns use temporary IDs (PAMZ-…), which Amazon replaces on upload.</p>`,
     `<button class="btn" data-close>Close</button><button class="btn primary" data-act="download">${icon('download')} Download .xlsx</button>`);
   }
