@@ -549,32 +549,33 @@
     <p class="small muted" style="margin-top:14px">Harvested keywords go into one new manual campaign per source ad group (budget ${money(r.settings.harvestBudget, 0)}/day, "Dynamic bids - down only"), advertising the same SKUs. Review the edited values before uploading in Amazon Ads → Bulk operations.</p>`;
   }
   /** What the action plan is based on: which dates, which reports, what comes from the bulk file. */
+  /** One short line on the dates the plan is based on (full detail in the tooltip, for the team). */
   function dataBasis() {
     const r = S.result; const w = r.window; const p = S.period;
-    const sp = S.reports.filter((x) => x.type === 'sp'); const rg = historyRange('sp');
-    const bulkNote = `Current bids, budgets, placements and IDs come from the bulk file of ${esc(periodLabel(p))}.`;
-    let head; let body; let action = '';
+    let dates; let note = ''; let detail; let action = '';
     if (w.mode === 'window') {
-      const used = (w.used || []).map((u) => { const m = S.reports.find((x) => x.id === u.id); return m ? `${fmtDate(m.start)} – ${fmtDate(m.end)}${u.days < m.days ? ` (${u.days} of ${m.days} days)` : ''}` : ''; }).filter(Boolean);
-      head = `Based on ${w.custom ? 'your selected dates' : `the last ${w.days} days`} of history: ${fmtDate(w.start)} – ${fmtDateY(w.end)}`;
-      body = `Search terms, target and campaign results combine ${w.reports} search term report${w.reports === 1 ? '' : 's'} (${used.join(', ')}), covering ${w.coveredDays} of ${w.days} days; overlapping days are counted once.${S.sbMeta ? ` Sponsored Brands: ${S.sbMeta.reports} report${S.sbMeta.reports === 1 ? '' : 's'}, ${S.sbMeta.coveredDays} of ${S.sbMeta.days} days.` : ''} ${bulkNote}`;
-      if (w.coveredDays < w.days * 0.8) body += ' Some days have no report, so totals are lower than the full window.';
+      dates = `${fmtDate(w.start)} – ${fmtDateY(w.end)}`;
+      note = w.custom ? `${w.days} days` : `Last ${w.days} days`;
+      if (w.coveredDays < w.days) note += ` · ${w.coveredDays} of ${w.days} days with reports`;
+      const used = (w.used || []).map((u) => { const m = S.reports.find((x) => x.id === u.id); return m ? `${fmtDate(m.start)} – ${fmtDate(m.end)}${u.days < m.days ? ` (${u.days} of ${m.days} days used)` : ''}` : ''; }).filter(Boolean);
+      detail = `Search term reports: ${used.join(', ')}. Overlapping days are counted once.${S.sbMeta ? ` Sponsored Brands: ${S.sbMeta.coveredDays} of ${S.sbMeta.days} days.` : ''} Bids, budgets and IDs come from the bulk file of ${periodLabel(p)}.`;
     } else {
-      const pd = r.period.days || 14;
-      head = `Based on this upload period only: ${r.period.start ? `${fmtDate(r.period.start)} – ${fmtDateY(r.period.end)}` : esc(periodLabel(p))}`;
-      body = `${r.stSource === 'report' ? 'One search term report' : r.stSource === 'bulk' ? 'Search term data inside the bulk file' : 'No search term report'} (${pd} days). Earlier reports in the history are not used in this view. ${bulkNote}`;
+      dates = r.period.start ? `${fmtDate(r.period.start)} – ${fmtDateY(r.period.end)}` : periodLabel(p);
+      note = 'Upload period';
+      detail = `Only this period's search term report is used. Bids, budgets and IDs come from its bulk file.`;
+      const sp = S.reports.filter((x) => x.type === 'sp'); const rg = historyRange('sp');
       const pS = r.period.start || ''; const pE = r.period.end || '';
-      const outside = pE ? sp.filter((x) => x.start < pS || x.end > pE) : [];
-      if (outside.length) {
-        const first = rg.start < pS ? rg.start : pS; const need = E.daysBetween(first, pE);
+      if (isAdmin() && pE && rg && sp.some((x) => x.start < pS || x.end > pE)) {
+        const need = E.daysBetween(rg.start < pS ? rg.start : pS, pE);
         const best = [30, 60, 90].find((d) => d >= Math.min(need, 90)) || 30;
-        body += ` Your history has ${outside.length} more search term report${outside.length === 1 ? '' : 's'} (${fmtDate(rg.start)} – ${fmtDateY(rg.end)}): a longer window gives one-order terms the chance to prove themselves and makes negatives more certain.`;
-        action = `<button class="btn sm primary" data-act="use-window" data-days="${best}">Use last ${best} days</button>`;
+        detail += ` More report history is available: a longer window makes harvests and negatives more certain.`;
+        action = `<button class="btn sm" data-act="use-window" data-days="${best}" title="Include earlier reports: more data makes harvests and negatives more certain">Use last ${best} days</button>`;
       }
     }
-    return `<div class="basis">${icon(w.mode === 'window' ? 'calendar' : 'info')}<div><b>${head}</b><p>${body}</p></div>${action}</div>`;
+    return `<div class="basis" title="${esc(detail)}">${icon('calendar')}<span><b>Data: ${esc(dates)}</b><span class="basis-note">${esc(note)}</span></span>${action}</div>`;
   }
   function brandNotice() {
+    if (!isAdmin()) return '';
     const r = S.result; const s = r.settings; const prot = r.protectedTerms || [];
     const has = String(s.brandTerms || '').trim();
     const chips = (r.brandCandidates || []).map((t) => `<button class="chip-btn" data-act="add-brand" data-term="${esc(t)}">+ ${esc(t)}</button>`).join('');
@@ -585,7 +586,7 @@
     const broad = r.brandWarnings || [];
     const warn = broad.length ? `<div class="notice">${icon('alert')}<span><b>${broad.map((x) => `"${esc(x.term)}"`).join(', ')} ${broad.length === 1 ? 'matches' : 'match'} ${broad.map((x) => pct(x.share, 0)).join(' / ')} of all search terms.</b> ${broad.length === 1 ? 'That looks like a product category word' : 'Those look like product category words'}, not a brand, so almost no search can be negated and wasted spend on unrelated searches stays. Brand terms should be your own brand names (and close spellings), e.g. pickleballflow, flowshot. Change them in <a data-view-go="settings" style="cursor:pointer;color:var(--brand);font-weight:600">Settings</a>.</span></div>` : '';
     if (!prot.length) return warn;
-    return warn + `<div class="notice ok">${icon('check')}<span><b>${prot.length} brand search${prot.length === 1 ? '' : 'es'} protected</b> from negation${prot.some((x) => x.isolation) ? ` (${prot.every((x) => x.isolation) ? 'all are' : prot.filter((x) => x.isolation).length + ' are'} harvest candidates: no negative is added to their source campaign)` : ''} (brand terms: ${esc(has)}, close spellings included): ${prot.slice(0, 6).map((x) => `"${esc(x.term)}"`).join(', ')}${prot.length > 6 ? ` and ${prot.length - 6} more` : ''}.</span></div>`;
+    return warn + `<div class="notice ok" title="${esc(prot.map((x) => x.term).join(', '))}">${icon('check')}<span><b>${prot.length} brand search${prot.length === 1 ? '' : 'es'} protected</b> from negatives (${esc(has)}).</span></div>`;
   }
   /** An isolation negative only goes out with its harvest: keep the two ticked together. */
   function syncLinked(changed) {
