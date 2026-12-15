@@ -566,7 +566,12 @@
         impact: { type: 'growth', value: t.m.sales },
         m: t.m, sourceSkus: g.ads.filter((a) => a.state === 'enabled').map((a) => ({ sku: a.sku, asin: a.asin })),
       });
-      if (S.harvestNegateSource && !isNegated(t.campaignId, t.adGroupId, t.term)) {
+      const brandHit = brandOf(t.term);
+      if (brandHit && S.harvestNegateSource) {
+        // brand searches are never negated, not even to isolate them: the source campaign keeps them too
+        protectedTerms.push({ term: t.term, campaignName: t.campaignName, brand: brandHit, m: t.m, isolation: true });
+        h.reason += ` Brand term ("${brandHit}"): no negative is added to the source campaign, so it keeps serving this search alongside the new keyword.`;
+      } else if (S.harvestNegateSource && !isNegated(t.campaignId, t.adGroupId, t.term)) {
         add({
           category: 'negative', priority: pr, selected: strong, linked: h.key, isolation: true,
           campaignName: t.campaignName, adGroupName: t.adGroupName, campaignId: t.campaignId, adGroupId: t.adGroupId,
@@ -816,10 +821,80 @@
       settings: S, period: { start: periodStart, end: periodEnd, days }, stSource, total, totalBulk, stTotal, daily, sb: sbRes,
       window: Object.assign({ mode: useWin ? 'window' : 'period', days }, win || {}),
       campaigns, terms: termsTagged, ngrams: grams, products, recs, health, healthParts, insights,
-      wastedSpend, other: bulk.other || [], protectedTerms, brandCandidates: brandCandidates(model, terms, brandList),
+      wastedSpend, other: bulk.other || [], protectedTerms, brandCandidates: brandCandidates(model, terms, brandList), brandWarnings: brandWarnings(brandList, terms),
       counts: { campaigns: spC.length, enabled: spC.filter((c) => c.state === 'enabled').length, adGroups: model.adGroups.size, targets: model.targets.length, negatives: model.negatives.length, terms: terms.length, ads: model.ads.length },
       _model: model, _headers: bulk.headers, _config: bulk.config || {}, _sbHeaders: (bulk.sb && bulk.sb.sheets) || {},
     };
+  }
+
+  /** Brand terms that match a large share of all searches are category words: they switch off most negatives. */
+  function brandWarnings(list, terms) {
+    if (terms.length < 30) return [];
+    const sq = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const all = terms.map((t) => sq(t.term));
+    const seen = new Set();
+    return list.map((b) => sq(b)).filter((b) => b.length >= 3 && !seen.has(b) && seen.add(b))
+      .map((b) => ({ term: b, share: all.filter((t) => t.includes(b)).length / all.length }))
+      .filter((x) => x.share >= 0.3);
+  }
+
+  // ---------------------------------------------------------------- pre-upload check
+  const BULK_IDS = { campaign: 'Campaign ID', 'ad group': 'Ad Group ID', keyword: 'Keyword ID', 'negative keyword': 'Keyword ID', 'campaign negative keyword': 'Keyword ID',
+    'product targeting': 'Product Targeting ID', 'negative product targeting': 'Product Targeting ID', 'product ad': 'Ad ID', 'bidding adjustment': 'Campaign ID' };
+  /**
+   * Check a workbook the way Amazon's bulk upload does, before it is uploaded.
+   * returns {ok, kind, title, sheets:[{name, rows, changes, ignored, counts, errors[], warnings[]}], errors[], warnings[]}
+   */
+  function checkBulkFile(XLSX, wb, fileName) {
+    const res = { ok: true, kind: 'bulk', fileName, sheets: [], errors: [], warnings: [] };
+    let kind = '';
+    try { kind = parseWorkbook(XLSX, wb, fileName).kind; } catch { /* checked below */ }
+    wb.SheetNames.forEach((name) => {
+      const aoa = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: '', raw: true });
+      const headers = (aoa[0] || []).map((h) => String(h).trim());
+      const sh = { name, rows: Math.max(0, aoa.length - 1), changes: 0, ignored: 0, counts: {}, errors: [], warnings: [] };
+      res.sheets.push(sh);
+      if (!aoa.length || (aoa.length === 1 && !headers.some(Boolean))) { sh.warnings.push('Empty sheet: delete it before uploading.'); return; }
+      if (headers.slice(0, 3).map((h) => h.toLowerCase()).join('|') !== 'product|entity|operation') {
+        sh.errors.push(`Amazon needs the first three columns to be Product, Entity, Operation. This sheet starts with ${headers.slice(0, 3).map((h) => `"${h}"`).join(', ')}.`);
+        return;
+      }
+      const col = (h) => headers.indexOf(h);
+      const get = (r, h) => { const i = col(h); return i < 0 ? '' : r[i]; };
+      const bad = [];
+      aoa.slice(1).forEach((r, i) => {
+        const rowNo = i + 2;
+        if (!r.some((v) => String(v).trim() !== '')) return;
+        const op = String(get(r, 'Operation')).trim().toLowerCase();
+        const ent = String(get(r, 'Entity')).trim();
+        if (!op) { sh.ignored++; return; }
+        sh.changes++;
+        const k = `${ent} · ${op[0].toUpperCase() + op.slice(1)}`; sh.counts[k] = (sh.counts[k] || 0) + 1;
+        if (!['create', 'update', 'archive', 'delete'].includes(op)) { bad.push(`row ${rowNo}: Operation "${get(r, 'Operation')}" is not Create, Update or Archive`); return; }
+        const idCol = BULK_IDS[ent.toLowerCase()];
+        if (op !== 'create' && idCol && col(idCol) >= 0 && !String(get(r, idCol)).trim()) bad.push(`row ${rowNo}: ${ent} ${op} has no ${idCol}`);
+        if (op === 'create' && /keyword/i.test(ent) && (!String(get(r, 'Keyword Text')).trim() || !String(get(r, 'Match Type')).trim())) bad.push(`row ${rowNo}: new ${ent} needs Keyword Text and Match Type`);
+        if (op === 'create' && /^campaign$/i.test(ent) && !String(get(r, 'Campaign Name')).trim()) bad.push(`row ${rowNo}: new Campaign needs a Campaign Name`);
+        const bid = get(r, 'Bid');
+        if (bid !== '' && bid !== null && (!isFinite(+bid) || +bid < 0.02)) bad.push(`row ${rowNo}: bid "${bid}" is below Amazon's $0.02 minimum`);
+        const pct = get(r, 'Percentage');
+        if (pct !== '' && pct !== null && (!isFinite(+pct) || +pct < 0 || +pct > 900)) bad.push(`row ${rowNo}: placement percentage "${pct}" must be 0-900`);
+        const bud = get(r, 'Daily Budget');
+        if (bud !== '' && bud !== null && /^campaign$/i.test(ent) && (!isFinite(+bud) || +bud < 1)) bad.push(`row ${rowNo}: daily budget "${bud}" is below $1`);
+      });
+      bad.slice(0, 12).forEach((x) => sh.errors.push(x));
+      if (bad.length > 12) sh.errors.push(`…and ${bad.length - 12} more rows with problems`);
+      if (!sh.changes) sh.warnings.push('No row has an Operation (Create / Update / Archive), so Amazon will change nothing from this sheet.');
+      else if (sh.ignored) sh.warnings.push(`${sh.ignored} row${sh.ignored === 1 ? ' has' : 's have'} no Operation and will be skipped (normal for an unedited Amazon download).`);
+    });
+    res.errors = res.sheets.flatMap((x) => x.errors.map((e) => `${x.name}: ${e}`));
+    res.warnings = res.sheets.flatMap((x) => x.warnings.map((e) => `${x.name}: ${e}`));
+    if (kind === 'st' || kind === 'sb') {
+      res.kind = kind;
+      res.errors.unshift(`This is a ${kind === 'st' ? 'Sponsored Products search term' : 'Sponsored Brands'} report, not a bulk file. Amazon's bulk upload rejects it ("Invalid Headers"). Upload the PrimeAMZ_Bulk_… file from the Action Plan instead; this report belongs in Upload Data → Past reports.`);
+    } else if (!res.sheets.some((x) => x.changes)) res.kind = 'none';
+    res.ok = !res.errors.length && res.sheets.some((x) => x.changes);
+    return res;
   }
 
   /** Words that look like brand names (CamelCase, in campaign names, rarely in searches) for the brand-terms setting. */
@@ -1101,5 +1176,5 @@
     return wb;
   }
 
-  return { DEFAULT_SETTINGS, parseWorkbook, analyze, buildBulkRows, bulkWorkbook, combineReports, granularityOf, reportSummary, dailySeries, ngrams, derive, emptyM, addM, isAsin, fmt$, fmtP, toDateStr, addDays, daysBetween };
+  return { DEFAULT_SETTINGS, parseWorkbook, analyze, buildBulkRows, bulkWorkbook, combineReports, granularityOf, reportSummary, checkBulkFile, dailySeries, ngrams, derive, emptyM, addM, isAsin, fmt$, fmtP, toDateStr, addDays, daysBetween };
 });

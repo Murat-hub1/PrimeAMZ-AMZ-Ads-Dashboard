@@ -486,9 +486,11 @@
   }
 
   // ------------------------------------------------------------ ACTION PLAN
+  // a harvest's paired source-campaign negative is shown with the harvests, not with the waste negatives
+  const viewCat = (r) => (r.isolation ? 'harvest' : r.category);
   function filteredRecs() {
     const u = S.ui; const q = u.q.toLowerCase();
-    return S.result.recs.filter((r) => (u.cat === 'all' || r.category === u.cat) && (u.prio === 'all' || r.priority === u.prio) && (!u.selOnly || r.selected) && (!q || (r.target + ' ' + r.campaignName + ' ' + r.adGroupName + ' ' + r.reason).toLowerCase().includes(q)));
+    return S.result.recs.filter((r) => (u.cat === 'all' || viewCat(r) === u.cat) && (u.prio === 'all' || r.priority === u.prio) && (!u.selOnly || r.selected) && (!q || (r.target + ' ' + r.campaignName + ' ' + r.adGroupName + ' ' + r.reason).toLowerCase().includes(q)));
   }
   function changeCell(r) {
     const editable = isAdmin() && !!r.unit && !r.infoOnly;
@@ -502,7 +504,7 @@
   const prioTag = (p) => `<span class="tag ${p === 'high' ? 'crit' : p === 'medium' ? 'warn' : 'neutral'}">${p === 'high' ? icon('up') : ''}${p[0].toUpperCase() + p.slice(1)}</span>`;
   function vActions() {
     const r = S.result; const all = r.recs;
-    const counts = {}; all.forEach((x) => { counts[x.category] = (counts[x.category] || 0) + 1; });
+    const counts = {}; all.forEach((x) => { const k = viewCat(x); counts[k] = (counts[k] || 0) + 1; });
     const list = filteredRecs();
     const admin = isAdmin();
     const cols = [
@@ -517,7 +519,7 @@
     const rowHtml = (x) => `<tr class="${x.selected ? '' : 'sel-off'}">
       ${admin ? `<td>${x.infoOnly ? '' : `<input type="checkbox" class="cb" data-sel="${x.id}" ${x.selected ? 'checked' : ''} aria-label="Apply">`}</td>` : ''}
       <td>${prioTag(x.priority)}</td>
-      <td><span class="tag brand">${icon(CATS[x.category].icon)}${CATS[x.category].label}</span><div class="small muted" style="margin-top:4px;max-width:150px">${esc(x.action)}</div></td>
+      <td><span class="tag brand">${icon(CATS[x.category].icon)}${x.isolation ? 'Harvest pair' : CATS[x.category].label}</span><div class="small muted" style="margin-top:4px;max-width:150px">${esc(x.action)}</div></td>
       <td class="name"><span class="trunc" style="max-width:200px" title="${esc(x.campaignName)}">${esc(x.campaignName)}</span>${x.adGroupName && x.adGroupName !== x.campaignName ? `<small class="trunc" style="max-width:200px">${esc(x.adGroupName)}</small>` : ''}</td>
       <td class="wrap"><b style="color:var(--text);font-size:13px">${esc(x.target)}</b> <span class="small muted">· ${esc(x.targetType)}</span>${x.isolation ? ' <span class="tag neutral" title="Applied only together with the harvest of the same term">paired with harvest</span>' : ''}<div style="margin-top:3px">${esc(x.reason)}</div></td>
       <td>${changeCell(x)}</td>
@@ -580,8 +582,10 @@
       if (!r.recs.some((x) => x.category === 'negative' || x.category === 'ngram' || x.category === 'sbNegative')) return '';
       return `<div class="notice">${icon('alert')}<span><b>No brand terms set for this client.</b> Searches for your own brand could be suggested as negatives. Add your brand names${isAdmin() && chips ? ': likely ones from your campaign names are below' : ' in Settings'}. Your own advertised ASINs are always protected.${isAdmin() && chips ? `<span class="range-chips" style="margin-top:8px">${chips}</span>` : ''}</span></div>`;
     }
-    if (!prot.length) return '';
-    return `<div class="notice ok">${icon('check')}<span><b>${prot.length} brand search${prot.length === 1 ? '' : 'es'} protected</b> from negation (brand terms: ${esc(has)}, close spellings included): ${prot.slice(0, 6).map((x) => `"${esc(x.term)}"`).join(', ')}${prot.length > 6 ? ` and ${prot.length - 6} more` : ''}.</span></div>`;
+    const broad = r.brandWarnings || [];
+    const warn = broad.length ? `<div class="notice">${icon('alert')}<span><b>${broad.map((x) => `"${esc(x.term)}"`).join(', ')} ${broad.length === 1 ? 'matches' : 'match'} ${broad.map((x) => pct(x.share, 0)).join(' / ')} of all search terms.</b> ${broad.length === 1 ? 'That looks like a product category word' : 'Those look like product category words'}, not a brand, so almost no search can be negated and wasted spend on unrelated searches stays. Brand terms should be your own brand names (and close spellings), e.g. pickleballflow, flowshot. Change them in <a data-view-go="settings" style="cursor:pointer;color:var(--brand);font-weight:600">Settings</a>.</span></div>` : '';
+    if (!prot.length) return warn;
+    return warn + `<div class="notice ok">${icon('check')}<span><b>${prot.length} brand search${prot.length === 1 ? '' : 'es'} protected</b> from negation${prot.some((x) => x.isolation) ? ` (${prot.every((x) => x.isolation) ? 'all are' : prot.filter((x) => x.isolation).length + ' are'} harvest candidates: no negative is added to their source campaign)` : ''} (brand terms: ${esc(has)}, close spellings included): ${prot.slice(0, 6).map((x) => `"${esc(x.term)}"`).join(', ')}${prot.length > 6 ? ` and ${prot.length - 6} more` : ''}.</span></div>`;
   }
   /** An isolation negative only goes out with its harvest: keep the two ticked together. */
   function syncLinked(changed) {
@@ -615,9 +619,11 @@
     const out = E.buildBulkRows(S.result, sel);
     if (!out.total) { toast('The selected changes have no bulk rows to write', true); return; }
     const wb = E.bulkWorkbook(XLSX, out);
+    const chk = E.checkBulkFile(XLSX, wb, 'bulk');
+    if (!chk.ok) { toast('The bulk file did not pass the pre-upload check: ' + (chk.errors[0] || 'no changes'), true); return; }
     const name = `PrimeAMZ_Bulk_${fileSafe(S.client.name)}_${(S.result.period.end || new Date().toISOString().slice(0, 10)).replace(/-/g, '')}.xlsx`;
     XLSX.writeFile(wb, name);
-    toast(`Downloaded ${out.total} bulk rows. Upload in Amazon Ads → Bulk operations.`);
+    toast(`Saved ${name} (${out.total} rows, checked). Upload this file, not a report, in Amazon Ads → Bulk operations.`);
     try { await api('PATCH', `/api/clients/${S.client.id}/periods/${S.period.id}`, { applied: { at: new Date().toISOString(), rows: out.total, changes: sel.length, window: S.result.window.mode === 'window' ? S.result.window.days : 0 } }); } catch { /* non-critical */ }
   }
   function previewBulk() {
@@ -1058,7 +1064,27 @@
     return `<div class="grid g-main">
       <div class="card"><div class="card-h"><h3>Upload data for ${esc(S.client.name)}</h3><span class="spacer"></span>${seg}</div><div class="card-b">${body}</div></div>
       ${side}
-    </div>${historyCard()}`;
+    </div>${checkCard()}${historyCard()}`;
+  }
+  /** Drop any file to see whether Amazon's bulk upload will accept it. */
+  function checkCard() {
+    const c = S.check;
+    let res = '';
+    if (c) {
+      const sheets = c.sheets.filter((x) => x.changes);
+      res = `<div class="check-res ${c.ok ? 'ok' : 'bad'}">
+        <div class="check-head">${icon(c.ok ? 'check' : 'alert')}<div><b>${esc(c.fileName)}</b><span>${c.ok ? `Ready for Amazon: ${c.sheets.reduce((a, x) => a + x.changes, 0)} change rows${c.warnings.length ? ', with notes below' : ''}.` : c.kind === 'st' || c.kind === 'sb' ? 'Not a bulk file. Amazon will reject it.' : c.kind === 'none' && !c.errors.length ? 'Nothing to upload: no row has an Operation.' : 'Amazon will reject this file. Fix the items below.'}</span></div></div>
+        ${c.errors.length ? `<ul class="check-list bad">${c.errors.slice(0, 15).map((e) => `<li>${esc(e)}</li>`).join('')}</ul>` : ''}
+        ${sheets.length ? `<div class="check-sheets">${sheets.map((x) => `<div><b>${esc(x.name)}</b>${Object.entries(x.counts).map(([k, n]) => `<span class="tag neutral">${esc(k)}: ${n}</span>`).join('')}</div>`).join('')}</div>` : ''}
+        ${c.warnings.length ? `<ul class="check-list">${c.warnings.slice(0, 6).map((e) => `<li>${esc(e)}</li>`).join('')}</ul>` : ''}
+      </div>`;
+    }
+    return `<div class="card mt"><div class="card-h"><h3>${icon('check').replace('<svg', '<svg width="16" height="16" style="color:var(--brand)"')} Check a file before uploading to Amazon</h3><span class="sub">Catches the errors Amazon's bulk upload reports, such as a report uploaded instead of the bulk file</span></div>
+      <div class="card-b"><div class="check-wrap"><label class="drop slim" data-check-drop><input type="file" accept=".xlsx,.xls,.csv" data-check><div class="ic">${icon('file')}</div><h4>Drop the file you are about to upload</h4><p>Checked in your browser. Nothing is saved.</p></label>${res}</div></div></div>`;
+  }
+  async function runCheck(file) {
+    try { const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true }); S.check = E.checkBulkFile(XLSX, wb, file.name); } catch (e) { S.check = { ok: false, kind: 'none', fileName: file.name, sheets: [], errors: ['Could not read the file: ' + e.message], warnings: [] }; }
+    rerenderView();
   }
   function pUpload() {
     $$('[data-upmode]').forEach((b) => b.addEventListener('click', () => { S.upload.mode = b.dataset.upmode; rerenderView(); }));
@@ -1068,6 +1094,8 @@
       z.addEventListener('dragleave', () => z.classList.remove('over'));
       z.addEventListener('drop', async (e) => { e.preventDefault(); z.classList.remove('over'); for (const f of [...e.dataTransfer.files]) await readFile(f, true); rerenderView(); });
     });
+    const ci = $('[data-check]'); if (ci) ci.addEventListener('change', () => { if (ci.files[0]) runCheck(ci.files[0]); });
+    const cz = $('[data-check-drop]'); if (cz) { cz.addEventListener('dragover', (e) => { e.preventDefault(); cz.classList.add('over'); }); cz.addEventListener('dragleave', () => cz.classList.remove('over')); cz.addEventListener('drop', (e) => { e.preventDefault(); cz.classList.remove('over'); if (e.dataTransfer.files[0]) runCheck(e.dataTransfer.files[0]); }); }
     const lab = $('#upLabel'); if (lab) lab.addEventListener('input', () => { S.upload.label = lab.value; });
     ['upStart', 'upEnd'].forEach((id) => { const el = $('#' + id); if (el) el.addEventListener('change', () => { S.upload[id === 'upStart' ? 'start' : 'end'] = el.value; }); });
     const go = $('#upGo'); if (go) go.addEventListener('click', savePeriod);
