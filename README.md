@@ -85,7 +85,8 @@ node test/run.js path/to/bulk.xlsx path/to/search_terms.xlsx [path/to/sb_keyword
 3. Dashboard → Upload Data → drop the files → **Analyze & save period**. Choose a window (e.g. Last 30 days) in the top bar if the report history has more data.
 4. Review the **Action Plan**, adjust values, **Download bulk file**.
 5. Amazon Ads → Bulk operations → Upload. Check the processing report.
-6. Share the **Client Report** (PDF) or the client login.
+6. Once Amazon shows the upload as processed, press **Mark as done** in the Action Plan. Those changes move to the *Done* tab, are greyed out and never go into a bulk file again; the rest stay *Open*, so you can come back for lower-priority items and download again. If Amazon reported errors, press *Not uploaded* (or *undo* on an applied upload) to reopen them.
+7. Share the **Client Report** (PDF) or the client login.
 
 ## Notes
 - Files are parsed in the browser. The server stores the parsed data per client, gzipped, in `DATA_DIR`.

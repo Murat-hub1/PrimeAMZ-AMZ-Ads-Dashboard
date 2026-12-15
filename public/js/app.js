@@ -70,7 +70,7 @@
   ];
 
   // ------------------------------------------------------------ state
-  const S = { me: null, clients: [], client: null, periods: [], period: null, result: null, prev: null, prevWin: null, reports: [], repCache: {}, winDays: 0, winNote: '', view: 'overview', charts: [], tables: {}, ui: { cat: 'all', prio: 'all', q: '', selOnly: false, termTab: 'all', termCamp: '', termQ: '', ngramN: 2, ngramQ: '', sbTab: 'keywords' }, upload: { mode: 'full', staged: [] } };
+  const S = { me: null, clients: [], client: null, periods: [], period: null, result: null, prev: null, prevWin: null, reports: [], repCache: {}, winDays: 0, winNote: '', view: 'overview', charts: [], tables: {}, ui: { cat: 'all', prio: 'all', q: '', selOnly: false, done: 'open', termTab: 'all', termCamp: '', termQ: '', ngramN: 2, ngramQ: '', sbTab: 'keywords' }, upload: { mode: 'full', staged: [] } };
   const isAdmin = () => S.me && S.me.role === 'admin';
 
   // ------------------------------------------------------------ api
@@ -142,8 +142,9 @@
   }
   function renderPeriodSelect() {
     const sel = $('#periodSel');
-    sel.innerHTML = S.periods.length ? S.periods.map((p) => `<option value="${p.id}" ${S.period && p.id === S.period.id ? 'selected' : ''}>${esc(periodLabel(p))}</option>`).join('') : '<option>No data yet</option>';
-    sel.disabled = !S.periods.length;
+    sel.innerHTML = (S.periods.length ? S.periods.map((p) => `<option value="${p.id}" ${S.period && p.id === S.period.id ? 'selected' : ''}>${esc(periodLabel(p))}</option>`).join('') : '<option>No data yet</option>')
+      + (isAdmin() && S.client ? '<option value="__new">+ Upload a new bulk file…</option>' : '');
+    sel.disabled = !S.periods.length && !isAdmin();
     const w = $('#winSel');
     const opts = S.winDays === -1 && S.winRange ? WINDOWS.slice(0, -1).concat([[-1, `${fmtDate(S.winRange.start)} – ${fmtDateY(S.winRange.end)}`], WINDOWS[WINDOWS.length - 1]]) : WINDOWS;
     w.innerHTML = opts.map(([d, l]) => `<option value="${d}" ${S.winDays === d ? 'selected' : ''}>${l}</option>`).join('');
@@ -231,6 +232,51 @@
     const dec = S.period.decisions || {};
     S.result.recs.forEach((r) => { const d = dec[r.key]; if (d) { if (d.s !== undefined) r.selected = d.s; if (d.v !== undefined && d.v !== null) r.proposed = d.v; } });
     syncLinked();
+    applyDoneMarks();
+  }
+
+  // ------------------------------------------------------------ changes already applied in Amazon
+  /** Changes marked done for this period are greyed out, unticked and never written to a bulk file again. */
+  function applyDoneMarks() {
+    const done = (S.period && S.period.done) || {};
+    const dec = (S.period && S.period.decisions) || {};
+    S.result.recs.forEach((r) => {
+      const d = done[r.key];
+      if (!d && r.done) { const x = dec[r.key]; r.selected = x && x.s !== undefined ? x.s : r.defaultSelected; } // un-marked: back to its own choice
+      r.done = d || null; if (d) r.selected = false;
+    });
+  }
+  const openRecs = () => S.result.recs.filter((r) => !r.done);
+  async function saveDone(fields, msg) {
+    Object.assign(S.period, fields);
+    applyDoneMarks(); rerenderView(); renderNav(); setTopbar($('#title').textContent);
+    try { await api('PATCH', `/api/clients/${S.client.id}/periods/${S.period.id}`, fields); if (msg) toast(msg); } catch (e) { toast('Could not save: ' + e.message, true); }
+  }
+  function markBatchDone() {
+    const pd = S.period.pending; if (!pd) return;
+    const done = Object.assign({}, S.period.done || {});
+    pd.items.forEach((it) => { done[it.k] = { at: new Date().toISOString(), v: it.v, b: pd.id }; });
+    const batches = (S.period.batches || []).concat([{ id: pd.id, at: pd.at, doneAt: new Date().toISOString(), file: pd.file, n: pd.items.length, keys: pd.items.map((x) => x.k) }]);
+    saveDone({ done, batches, pending: null }, `${pd.items.length} change${pd.items.length === 1 ? '' : 's'} marked as done in Amazon`);
+  }
+  function undoBatch(id) {
+    const done = Object.assign({}, S.period.done || {});
+    Object.keys(done).forEach((k) => { if (done[k].b === id) delete done[k]; });
+    saveDone({ done, batches: (S.period.batches || []).filter((b) => b.id !== id) }, 'Upload un-marked: those changes are open again');
+  }
+  function undoOne(key) {
+    const done = Object.assign({}, S.period.done || {}); const b = done[key] && done[key].b; delete done[key];
+    const batches = (S.period.batches || []).map((x) => (x.id === b ? Object.assign({}, x, { keys: x.keys.filter((k) => k !== key), n: x.keys.filter((k) => k !== key).length }) : x)).filter((x) => x.n > 0);
+    saveDone({ done, batches }, 'Marked as not done');
+  }
+  /** After a download: ask to confirm once Amazon has processed the file. Later: the list of applied uploads. */
+  function doneBar() {
+    if (!isAdmin()) return '';
+    const pd = S.period.pending; const batches = S.period.batches || [];
+    let out = '';
+    if (pd) out += `<div class="pending-bar">${icon('upload')}<span><b>${esc(pd.file)}</b> was downloaded ${new Date(pd.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} with ${pd.items.length} change${pd.items.length === 1 ? '' : 's'}. Once Amazon shows the upload as processed with no errors, mark ${pd.items.length === 1 ? 'it' : 'them'} done.</span><button class="btn sm primary" data-act="mark-done">${icon('check')} Mark ${pd.items.length} as done</button><button class="btn sm ghost" data-act="pending-discard" title="Amazon rejected the file, or it was not uploaded">Not uploaded</button></div>`;
+    if (batches.length) out += `<div class="done-log">${icon('check')}<span>Applied in Amazon: ${batches.map((b) => `<span class="done-batch">${new Date(b.doneAt || b.at).toLocaleDateString([], { month: 'short', day: 'numeric' })} · ${b.n} change${b.n === 1 ? '' : 's'}<button class="linkish" data-undo-batch="${b.id}" title="Open these changes again (e.g. if Amazon reported errors)">undo</button></span>`).join('')}</span></div>`;
+    return out;
   }
 
   let saveT = null;
@@ -240,6 +286,7 @@
     saveT = setTimeout(async () => {
       const dec = {};
       S.result.recs.forEach((r) => {
+        if (r.done) { const old = (S.period.decisions || {})[r.key]; if (old) dec[r.key] = old; return; }
         const o = {}; if (r.selected !== r.defaultSelected) o.s = r.selected; if (r.proposed !== r.original) o.v = r.proposed;
         if (Object.keys(o).length) dec[r.key] = o;
       });
@@ -250,7 +297,7 @@
 
   // ------------------------------------------------------------ chrome
   function renderNav() {
-    const n = S.result ? S.result.recs.filter((r) => r.selected && !r.infoOnly).length : 0;
+    const n = S.result ? S.result.recs.filter((r) => r.selected && !r.infoOnly && !r.done).length : 0;
     $('#nav').innerHTML = VIEWS.filter((v) => !v.admin || isAdmin()).map((v) => v.sec ? `<div class="nav-sec">${v.sec}</div>` :
       `<a data-view="${v.id}" class="${S.view === v.id ? 'active' : ''}">${icon(v.icon)}<span>${v.label}</span>${v.badge && n ? `<span class="badge">${n}</span>` : ''}</a>`).join('');
   }
@@ -258,7 +305,7 @@
     $('#title').textContent = title;
     $('#crumb').textContent = S.client ? S.client.name + (S.period ? ' · ' + (winLabel() || periodLabel(S.period)) : '') : 'PrimeAMZ';
     $('#themeBtn').innerHTML = icon(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon');
-    const n = S.result ? S.result.recs.filter((r) => r.selected && !r.infoOnly).length : 0;
+    const n = S.result ? S.result.recs.filter((r) => r.selected && !r.infoOnly && !r.done).length : 0;
     $('#dlTopBtn').innerHTML = `${icon('download')} Bulk file${n ? ` (${n})` : ''}`;
     $('#dlTopBtn').disabled = !S.result || !n;
   }
@@ -419,7 +466,7 @@
   }
   function ruleSummary() {
     const r = S.result; const m = r.total; const t = r.settings.targetAcos / 100;
-    const sel = r.recs.filter((x) => x.selected && !x.infoOnly);
+    const sel = r.recs.filter((x) => (x.selected || x.done) && !x.infoOnly);
     const cnt = (c) => sel.filter((x) => x.category === c).length;
     const best = r.campaigns.filter((c) => c.m.orders).sort((a, b) => a.m.acos - b.m.acos)[0];
     const lines = [];
@@ -480,7 +527,7 @@
       topConvertingTerms: r.terms.filter((t) => t.m.orders).sort((a, b) => b.m.sales - a.m.sales).slice(0, 15).map((t) => ({ term: t.term, campaign: t.campaignName, ...sm(t.m) })),
       topWastedTerms: r.terms.filter((t) => !t.m.orders).slice(0, 15).map((t) => ({ term: t.term, campaign: t.campaignName, ...sm(t.m) })),
       wastedSpendNoOrders: r.wastedSpend,
-      actionPlan: r.recs.filter((x) => (x.selected && !x.infoOnly) || (x.sb && x.infoOnly)).slice(0, 50).map((x) => ({ type: CATS[x.category].label + (x.infoOnly ? ' (manual)' : ''), campaign: x.campaignName, target: x.target, from: x.current, to: x.proposed, why: x.reason })),
+      actionPlan: r.recs.filter((x) => ((x.selected || x.done) && !x.infoOnly) || (x.sb && x.infoOnly)).slice(0, 50).map((x) => ({ status: x.done ? 'already applied in Amazon' : 'planned', type: CATS[x.category].label + (x.infoOnly ? ' (manual)' : ''), campaign: x.campaignName, target: x.target, from: x.current, to: x.proposed, why: x.reason })),
       insights: r.insights.map((i) => i.title + ': ' + i.text),
     };
   }
@@ -490,10 +537,10 @@
   const viewCat = (r) => (r.isolation ? 'harvest' : r.category);
   function filteredRecs() {
     const u = S.ui; const q = u.q.toLowerCase();
-    return S.result.recs.filter((r) => (u.cat === 'all' || viewCat(r) === u.cat) && (u.prio === 'all' || r.priority === u.prio) && (!u.selOnly || r.selected) && (!q || (r.target + ' ' + r.campaignName + ' ' + r.adGroupName + ' ' + r.reason).toLowerCase().includes(q)));
+    return S.result.recs.filter((r) => (u.done === 'all' || (u.done === 'done') === !!r.done) && (u.cat === 'all' || viewCat(r) === u.cat) && (u.prio === 'all' || r.priority === u.prio) && (!u.selOnly || r.selected) && (!q || (r.target + ' ' + r.campaignName + ' ' + r.adGroupName + ' ' + r.reason).toLowerCase().includes(q)));
   }
   function changeCell(r) {
-    const editable = isAdmin() && !!r.unit && !r.infoOnly;
+    const editable = isAdmin() && !!r.unit && !r.infoOnly && !r.done;
     if (!r.unit) {
       return `<div style="max-width:190px;font-size:12.5px">${r.current !== null && r.current !== undefined ? `<span class="from muted" style="text-decoration:line-through">${esc(r.current)}</span> → ` : ''}<b>${esc(r.proposed)}</b></div>`;
     }
@@ -504,7 +551,10 @@
   const prioTag = (p) => `<span class="tag ${p === 'high' ? 'crit' : p === 'medium' ? 'warn' : 'neutral'}">${p === 'high' ? icon('up') : ''}${p[0].toUpperCase() + p.slice(1)}</span>`;
   function vActions() {
     const r = S.result; const all = r.recs;
-    const counts = {}; all.forEach((x) => { const k = viewCat(x); counts[k] = (counts[k] || 0) + 1; });
+    const nDone = all.filter((x) => x.done).length;
+    if (!nDone && S.ui.done === 'done') S.ui.done = 'open';
+    const inState = all.filter((x) => S.ui.done === 'all' || (S.ui.done === 'done') === !!x.done);
+    const counts = {}; inState.forEach((x) => { const k = viewCat(x); counts[k] = (counts[k] || 0) + 1; });
     const list = filteredRecs();
     const admin = isAdmin();
     const cols = [
@@ -516,26 +566,27 @@
       { k: 'chg', label: 'Change' },
       { k: 'imp', label: 'Impact', n: true, sv: (x) => x.impact.value || 0 },
     ].filter(Boolean);
-    const rowHtml = (x) => `<tr class="${x.selected ? '' : 'sel-off'}">
-      ${admin ? `<td>${x.infoOnly ? '' : `<input type="checkbox" class="cb" data-sel="${x.id}" ${x.selected ? 'checked' : ''} aria-label="Apply">`}</td>` : ''}
+    const rowHtml = (x) => `<tr class="${x.done ? 'is-done' : x.selected ? '' : 'sel-off'}">
+      ${admin ? `<td>${x.done ? `<span class="done-tick" title="Applied in Amazon">${icon('check')}</span>` : x.infoOnly ? '' : `<input type="checkbox" class="cb" data-sel="${x.id}" ${x.selected ? 'checked' : ''} aria-label="Apply">`}</td>` : ''}
       <td>${prioTag(x.priority)}</td>
       <td><span class="tag brand">${icon(CATS[x.category].icon)}${x.isolation ? 'Harvest pair' : CATS[x.category].label}</span><div class="small muted" style="margin-top:4px;max-width:150px">${esc(x.action)}</div></td>
       <td class="name"><span class="trunc" style="max-width:200px" title="${esc(x.campaignName)}">${esc(x.campaignName)}</span>${x.adGroupName && x.adGroupName !== x.campaignName ? `<small class="trunc" style="max-width:200px">${esc(x.adGroupName)}</small>` : ''}</td>
-      <td class="wrap"><b style="color:var(--text);font-size:13px">${esc(x.target)}</b> <span class="small muted">· ${esc(x.targetType)}</span>${x.isolation ? ' <span class="tag neutral" title="Applied only together with the harvest of the same term">paired with harvest</span>' : ''}<div style="margin-top:3px">${esc(x.reason)}</div></td>
+      <td class="wrap"><b style="color:var(--text);font-size:13px">${esc(x.target)}</b> <span class="small muted">· ${esc(x.targetType)}</span>${x.isolation ? ' <span class="tag neutral" title="Applied only together with the harvest of the same term">paired with harvest</span>' : ''}${x.done ? ` <span class="tag good">Done ${new Date(x.done.at).toLocaleDateString([], { month: 'short', day: 'numeric' })}${x.done.v !== undefined && x.done.v !== null && x.unit && x.done.v !== x.proposed ? ` · applied ${x.unit === '$' ? money(+x.done.v) : x.done.v + '%'}` : ''}</span>${admin ? ` <button class="linkish" data-undo-one="${esc(x.key)}">undo</button>` : ''}` : ''}<div style="margin-top:3px">${esc(x.reason)}</div></td>
       <td>${changeCell(x)}</td>
       <td class="n">${x.impact.type === 'savings' && x.impact.value > 0 ? `<span class="tag good">−${money(x.impact.value, 0)}</span>` : x.impact.type === 'growth' ? '<span class="tag info">Growth</span>' : '<span class="muted">—</span>'}</td></tr>`;
-    const sel = all.filter((x) => x.selected && !x.infoOnly);
-    return `${dataBasis()}${brandNotice()}
+    const sel = all.filter((x) => x.selected && !x.infoOnly && !x.done);
+    return `${dataBasis()}${doneBar()}${brandNotice()}
     <div class="cat-chips">
-      <div class="cat-chip ${S.ui.cat === 'all' ? 'on' : ''}" data-cat="all"><div class="ic">${icon('actions')}</div><div><b class="num">${all.length}</b><span>All recommendations</span></div></div>
+      <div class="cat-chip ${S.ui.cat === 'all' ? 'on' : ''}" data-cat="all"><div class="ic">${icon('actions')}</div><div><b class="num">${inState.length}</b><span>${S.ui.done === 'done' ? 'Done in Amazon' : S.ui.done === 'open' && nDone ? 'Still open' : 'All recommendations'}</span></div></div>
       ${Object.keys(CATS).filter((k) => counts[k]).map((k) => `<div class="cat-chip ${S.ui.cat === k ? 'on' : ''}" data-cat="${k}"><div class="ic">${icon(CATS[k].icon)}</div><div><b class="num">${counts[k]}</b><span>${CATS[k].label}</span></div></div>`).join('')}
     </div>
     <div class="toolbar">
-      <div class="seg">${['all', 'high', 'medium', 'low'].map((p) => `<button class="${S.ui.prio === p ? 'on' : ''}" data-prio="${p}">${p === 'all' ? 'All priorities' : p[0].toUpperCase() + p.slice(1)}<span class="c">${p === 'all' ? all.length : all.filter((x) => x.priority === p).length}</span></button>`).join('')}</div>
+      ${nDone ? `<div class="seg">${[['open', 'Open'], ['done', 'Done'], ['all', 'All']].map(([k, l]) => `<button class="${S.ui.done === k ? 'on' : ''}" data-done-tab="${k}">${l}<span class="c">${k === 'open' ? all.length - nDone : k === 'done' ? nDone : all.length}</span></button>`).join('')}</div>` : ''}
+      <div class="seg">${['all', 'high', 'medium', 'low'].map((p) => `<button class="${S.ui.prio === p ? 'on' : ''}" data-prio="${p}">${p === 'all' ? 'All priorities' : p[0].toUpperCase() + p.slice(1)}<span class="c">${p === 'all' ? inState.length : inState.filter((x) => x.priority === p).length}</span></button>`).join('')}</div>
       <div class="search">${icon('terms')}<input class="input" id="recQ" placeholder="Search target, campaign…" value="${esc(S.ui.q)}"></div>
-      ${admin ? `<label class="small" style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" class="cb" id="selOnly" ${S.ui.selOnly ? 'checked' : ''}> Selected only</label>` : ''}
+      ${admin && S.ui.done !== 'done' ? `<label class="small" style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" class="cb" id="selOnly" ${S.ui.selOnly ? 'checked' : ''}> Selected only</label>` : ''}
       <span class="spacer"></span>
-      ${admin ? `<button class="btn sm" data-act="sel-prio">Reset to recommended</button><button class="btn sm ghost" data-act="sel-none">Clear all</button>` : ''}
+      ${admin && S.ui.done !== 'done' ? `<button class="btn sm" data-act="sel-prio">Reset to recommended</button><button class="btn sm ghost" data-act="sel-none">Clear all</button>` : ''}
     </div>
     <div class="card">${table('recs', cols, list, { rowHtml, empty: 'No recommendations match these filters.' })}</div>
     <div class="sticky-bar">
@@ -548,7 +599,6 @@
     </div>
     <p class="small muted" style="margin-top:14px">Harvested keywords go into one new manual campaign per source ad group (budget ${money(r.settings.harvestBudget, 0)}/day, "Dynamic bids - down only"), advertising the same SKUs. Review the edited values before uploading in Amazon Ads → Bulk operations.</p>`;
   }
-  /** What the action plan is based on: which dates, which reports, what comes from the bulk file. */
   /** One short line on the dates the plan is based on (full detail in the tooltip, for the team). */
   function dataBasis() {
     const r = S.result; const w = r.window; const p = S.period;
@@ -598,10 +648,13 @@
   function pActions() {
     $$('[data-cat]').forEach((el) => el.addEventListener('click', () => { S.ui.cat = el.dataset.cat; S.tables.recs && (S.tables.recs.page = 0); rerenderView(); }));
     $$('[data-prio]').forEach((el) => el.addEventListener('click', () => { S.ui.prio = el.dataset.prio; rerenderView(); }));
+    $$('[data-done-tab]').forEach((el) => el.addEventListener('click', () => { S.ui.done = el.dataset.doneTab; S.ui.cat = 'all'; rerenderView(); }));
+    $$('[data-undo-batch]').forEach((el) => el.addEventListener('click', () => { if (confirm('Open these changes again? Use this if Amazon reported errors and the upload did not go through.')) undoBatch(el.dataset.undoBatch); }));
+    $$('[data-undo-one]').forEach((el) => el.addEventListener('click', () => undoOne(el.dataset.undoOne)));
     const q = $('#recQ'); if (q) q.addEventListener('input', debounce(() => { S.ui.q = q.value; rerenderView(); $('#recQ').focus(); const v = $('#recQ').value; $('#recQ').setSelectionRange(v.length, v.length); }, 250));
     const so = $('#selOnly'); if (so) so.addEventListener('change', () => { S.ui.selOnly = so.checked; rerenderView(); });
     $$('[data-sel]').forEach((el) => el.addEventListener('change', () => { const x = S.result.recs.find((y) => y.id === el.dataset.sel); x.selected = el.checked; syncLinked(x); saveDecisions(); rerenderView(); }));
-    const sa = $('#selAllVis'); if (sa) sa.addEventListener('change', () => { filteredRecs().forEach((x) => { if (!x.infoOnly) x.selected = sa.checked; }); syncLinked(); saveDecisions(); rerenderView(); });
+    const sa = $('#selAllVis'); if (sa) sa.addEventListener('change', () => { filteredRecs().forEach((x) => { if (!x.infoOnly && !x.done) x.selected = sa.checked; }); syncLinked(); saveDecisions(); rerenderView(); });
     $$('[data-edit]').forEach((el) => el.addEventListener('change', () => {
       const x = S.result.recs.find((y) => y.id === el.dataset.edit); let v = parseFloat(el.value);
       if (!isFinite(v) || v < 0) { el.value = x.proposed; return; }
@@ -613,7 +666,7 @@
   const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
   // ------------------------------------------------------------ bulk download / preview / exports
-  function selectedForBulk() { return S.result.recs.filter((r) => r.selected && !r.infoOnly); }
+  function selectedForBulk() { return S.result.recs.filter((r) => r.selected && !r.infoOnly && !r.done); }
   function fileSafe(s) { return String(s).replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, ''); }
   async function downloadBulk() {
     const sel = selectedForBulk(); if (!sel.length) { toast('Select at least one change first', true); return; }
@@ -625,6 +678,10 @@
     const name = `PrimeAMZ_Bulk_${fileSafe(S.client.name)}_${(S.result.period.end || new Date().toISOString().slice(0, 10)).replace(/-/g, '')}.xlsx`;
     XLSX.writeFile(wb, name);
     toast(`Saved ${name} (${out.total} rows, checked). Upload this file, not a report, in Amazon Ads → Bulk operations.`);
+    // remember what went into this file, so it can be marked done once Amazon has processed it
+    const pending = { id: 'b' + Date.now().toString(36), at: new Date().toISOString(), file: name, rows: out.total, items: sel.map((r) => ({ k: r.key, v: r.proposed })) };
+    S.period.pending = pending; if (S.view === 'actions') rerenderView();
+    try { await api('PATCH', `/api/clients/${S.client.id}/periods/${S.period.id}`, { pending }); } catch { /* non-critical */ }
     try { await api('PATCH', `/api/clients/${S.client.id}/periods/${S.period.id}`, { applied: { at: new Date().toISOString(), rows: out.total, changes: sel.length, window: S.result.window.mode === 'window' ? S.result.window.days : 0 } }); } catch { /* non-critical */ }
   }
   function previewBulk() {
@@ -645,7 +702,7 @@
       ['Metric', 'Value'], ['Spend', +m.spend.toFixed(2)], ['Sales', +m.sales.toFixed(2)], ['ACOS', m.sales ? +(m.acos * 100).toFixed(2) + '%' : '—'], ['ROAS', +m.roas.toFixed(2)], ['Orders', m.orders], ['Clicks', m.clicks], ['Impressions', m.impressions], ['CPC', +m.cpc.toFixed(2)], ['CTR', +(m.ctr * 100).toFixed(2) + '%'], ['CVR', +(m.cvr * 100).toFixed(2) + '%'], ['Health score', r.health], [],
       ['Insights'], ...r.insights.map((i) => [i.title, i.text])];
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(summary), 'Summary');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(r.recs.map((x) => ({ Apply: x.selected && !x.infoOnly ? 'Yes' : 'No', Priority: x.priority, Type: CATS[x.category].label, Action: x.action, Campaign: x.campaignName, 'Ad Group': x.adGroupName, Target: x.target, 'Target Type': x.targetType, Current: x.current, Proposed: x.proposed, Unit: x.unit, Reason: x.reason, Impressions: x.m.impressions, Clicks: x.m.clicks, Spend: x.m.spend, Sales: x.m.sales, Orders: x.m.orders, ACOS: x.m.sales ? +(x.m.acos * 100).toFixed(1) : '' }))), 'Action Plan');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(r.recs.map((x) => ({ Status: x.done ? `Done ${x.done.at.slice(0, 10)}` : 'Open', Apply: x.selected && !x.infoOnly && !x.done ? 'Yes' : 'No', Priority: x.priority, Type: CATS[x.category].label, Action: x.action, Campaign: x.campaignName, 'Ad Group': x.adGroupName, Target: x.target, 'Target Type': x.targetType, Current: x.current, Proposed: x.proposed, Unit: x.unit, Reason: x.reason, Impressions: x.m.impressions, Clicks: x.m.clicks, Spend: x.m.spend, Sales: x.m.sales, Orders: x.m.orders, ACOS: x.m.sales ? +(x.m.acos * 100).toFixed(1) : '' }))), 'Action Plan');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(r.campaigns.map((c) => ({ Campaign: c.name, State: c.state, Type: c.targetingType, Strategy: c.strategy, Budget: c.budget, 'Avg Daily Spend': +c.avgDaily.toFixed(2), 'Budget Util %': +(c.util * 100).toFixed(0), Impressions: c.m.impressions, Clicks: c.m.clicks, Spend: c.m.spend, Sales: c.m.sales, Orders: c.m.orders, 'ACOS %': c.m.sales ? +(c.m.acos * 100).toFixed(1) : '', ROAS: +c.m.roas.toFixed(2), 'CTR %': +(c.m.ctr * 100).toFixed(2), 'CVR %': +(c.m.cvr * 100).toFixed(1), CPC: +c.m.cpc.toFixed(2) }))), 'Campaigns');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(termRows(r.terms)), 'Search Terms');
     if (r.sb) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(r.sb.keywords.map((k) => ({ Campaign: k.campaignName, 'Ad Group': k.adGroupName, Keyword: k.keyword, 'Match Type': k.matchType, Impressions: Math.round(k.m.impressions), 'Top-of-search share %': +(k.tosIS * 100).toFixed(1), Clicks: +k.m.clicks.toFixed(1), Spend: k.m.spend, Sales: k.m.sales, Orders: +k.m.orders.toFixed(1), 'ACOS %': k.m.sales ? +(k.m.acos * 100).toFixed(1) : '', 'NTB orders %': +(k.ntbPct * 100).toFixed(1), CPC: +k.m.cpc.toFixed(2) }))), 'Sponsored Brands');
@@ -944,7 +1001,7 @@
 
   // ------------------------------------------------------------ CLIENT REPORT
   function vReport() {
-    const r = S.result; const sel = r.recs.filter((x) => x.selected && !x.infoOnly);
+    const r = S.result; const sel = r.recs.filter((x) => (x.selected || x.done) && !x.infoOnly); // the client report covers applied and planned changes
     const cnt = (c) => sel.filter((x) => x.category === c).length;
     const ai = (S.period.ai && S.period.ai.client) || '';
     const top = r.terms.filter((t) => t.m.orders).sort((a, b) => b.m.sales - a.m.sales).slice(0, 8);
@@ -1275,7 +1332,9 @@
     else if (act === 'use-window') applyWindow(+a.dataset.days);
     else if (act === 'add-brand') addBrandTerm(a.dataset.term);
     else if (act === 'rename-client') renameClientModal();
-    else if (act === 'sel-prio') { S.result.recs.forEach((r) => { r.selected = r.defaultSelected; }); saveDecisions(); rerenderView(); }
+    else if (act === 'sel-prio') { S.result.recs.forEach((r) => { r.selected = r.done ? false : r.defaultSelected; }); syncLinked(); saveDecisions(); rerenderView(); }
+    else if (act === 'mark-done') markBatchDone();
+    else if (act === 'pending-discard') saveDone({ pending: null }, 'OK: those changes stay open');
     else if (act === 'sel-none') { S.result.recs.forEach((r) => { r.selected = false; }); saveDecisions(); rerenderView(); }
   });
   $('#clientSel').addEventListener('change', async (e) => { $('#content').innerHTML = '<div class="loading-screen"><span class="spin"></span></div>'; await selectClient(e.target.value); render(); });
@@ -1317,7 +1376,8 @@
     if (v === -2) { customRangeModal(); return; }
     applyWindow(v);
   });
-  $('#periodSel').addEventListener('change', async (e) => { $('#content').innerHTML = '<div class="loading-screen"><span class="spin"></span></div>'; await selectPeriod(e.target.value); render(); });
+  $('#periodSel').addEventListener('change', async (e) => {
+    if (e.target.value === '__new') { renderPeriodSelect(); S.upload.mode = 'full'; S.view = 'upload'; render(); window.scrollTo(0, 0); return; } $('#content').innerHTML = '<div class="loading-screen"><span class="spin"></span></div>'; await selectPeriod(e.target.value); render(); });
   $('#newClientBtn').addEventListener('click', newClientModal);
   $('#renameClientBtn').addEventListener('click', renameClientModal);
   $('#uploadSideBtn').addEventListener('click', () => { S.view = 'upload'; render(); });

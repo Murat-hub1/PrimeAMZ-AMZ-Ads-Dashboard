@@ -362,7 +362,7 @@ table.t { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 
   .topbar .crumb { display: none; }
   .topbar h1 { font-size: 17px; }
   .topbar { flex-wrap: wrap; row-gap: 10px; }
-  #periodSel, #winSel { order: 10; flex: 1 1 0; min-width: 0; width: auto; }
+  .tsel { order: 10; flex: 1 1 0; min-width: 0; } .tsel select { width: 100%; }
   .kpi .val { font-size: 21px; }
   .sticky-bar .sep { display: none; }
 }
@@ -460,3 +460,22 @@ table.t { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 
 .check-sheets > div { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .check-sheets b { margin-right: 4px; }
 @media (max-width: 860px) { .check-wrap { grid-template-columns: 1fr; } }
+
+/* top bar selects with an inline caption: BULK FILE | Dec 1 – Dec 14, 2026 */
+.tsel { position: relative; display: inline-flex; align-items: center; margin: 0; }
+.tsel > span { position: absolute; left: 13px; top: 50%; transform: translateY(-50%); font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-3); pointer-events: none; padding-right: 9px; border-right: 1px solid var(--border); line-height: 14px; }
+.tsel select.select { padding-left: 86px; }
+.tsel #winSel { padding-left: 62px; }
+
+/* changes applied in Amazon */
+.pending-bar, .done-log { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 14px; border-radius: 10px; margin-bottom: 14px; font-size: 13px; border: 1px solid var(--border); }
+.pending-bar { background: color-mix(in srgb, var(--cyan, #00C9FF) 10%, var(--surface)); border-color: color-mix(in srgb, var(--brand) 30%, var(--border)); }
+.pending-bar > span { flex: 1; min-width: 240px; color: var(--text-2); } .pending-bar b { color: var(--text); }
+.pending-bar > svg, .done-log > svg { width: 16px; height: 16px; flex: none; color: var(--brand); }
+.done-log { background: var(--surface); color: var(--text-2); }
+.done-log > svg { color: var(--good); }
+.done-batch { display: inline-flex; gap: 6px; align-items: center; margin-right: 14px; color: var(--text); font-weight: 500; }
+.linkish { border: 0; background: none; padding: 0 2px; color: var(--brand); font-size: 12px; font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+tr.is-done td { opacity: .62; } tr.is-done td:first-child { opacity: 1; }
+.done-tick { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; background: var(--good-soft); color: var(--good); }
+.done-tick svg { width: 13px; height: 13px; }

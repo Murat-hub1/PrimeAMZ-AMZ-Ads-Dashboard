@@ -32,8 +32,8 @@
       <button class="btn ghost menu-btn" id="menuBtn" type="button" aria-label="Menu">☰</button>
       <div><div class="crumb" id="crumb"></div><h1 id="title">Overview</h1></div>
       <div class="spacer"></div>
-      <select class="select" id="periodSel" title="Bulk file upload (period)" aria-label="Upload period"></select>
-      <select class="select" id="winSel" title="Analysis window: how many days of report history to analyse" aria-label="Analysis window"></select>
+      <label class="tsel" title="Which bulk file upload the plan is written against: its current bids, budgets and IDs"><span>Bulk file</span><select class="select" id="periodSel" aria-label="Bulk file upload"></select></label>
+      <label class="tsel" title="Which dates of search term reports are analysed"><span>Data</span><select class="select" id="winSel" aria-label="Analysis window"></select></label>
       <button class="btn ghost" id="themeBtn" type="button" title="Toggle theme" aria-label="Toggle theme"></button>
       <button class="btn primary admin-only" id="dlTopBtn" type="button"></button>
     </header>

@@ -207,7 +207,7 @@ app.post('/api/clients/:cid/periods', adminOnly, wrap(async (req, res) => {
 app.patch('/api/clients/:cid/periods/:pid', adminOnly, wrap(async (req, res) => {
   if (!validId(req.params.cid) || !validId(req.params.pid)) throw notFound();
   const p = await readPeriod(req.params.cid, req.params.pid).catch(() => { throw notFound(); });
-  ['decisions', 'ai', 'label', 'summary', 'notes', 'applied'].forEach((k) => { if (req.body[k] !== undefined) p[k] = req.body[k]; });
+  ['decisions', 'ai', 'label', 'summary', 'notes', 'applied', 'done', 'batches', 'pending'].forEach((k) => { if (req.body[k] !== undefined) p[k] = req.body[k]; });
   await writePeriod(req.params.cid, p); await updateIndex(req.params.cid, p);
   res.json({ ok: true });
 }));
