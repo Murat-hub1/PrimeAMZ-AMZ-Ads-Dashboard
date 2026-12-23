@@ -21,7 +21,7 @@
     roundCut: 15,            // while above target: at most this % of a campaign's spend is cut per round
     negMinClicks: 8,         // never negate on fewer clicks than this
     negConfidence: 80,       // % confidence the term converts below break-even before it is negated
-    harvestMinOrders: 2,     // 1-order terms are listed as unticked candidates
+    harvestMinOrders: 2,     // one sale is chance: see the harvest rule
     harvestMaxAcosMultiple: 1.5, // harvest if ACOS <= target x this
     harvestBudget: 10,
     harvestNegateSource: true,
@@ -466,7 +466,7 @@
           targets.push({ ...e, kind: e.entity === 'Keyword' ? 'keyword' : 'target', text: e.entity === 'Keyword' ? e.keywordText : (e.resolvedExpression || e.expression), m: derive(Object.assign(emptyM(), e.m)) }); break;
         case 'Negative Keyword': case 'Campaign Negative Keyword': case 'Negative Product Targeting':
           negatives.push(e); break;
-        case 'Bidding Adjustment': placements.push({ ...e, m: derive(Object.assign(emptyM(), e.m)) }); break;
+        case 'Bidding Adjustment': if (e.placement) placements.push( /* without a placement it is a boost for an audience */ { ...e, m: derive(Object.assign(emptyM(), e.m)) }); break;
         default: break;
       }
     });
@@ -768,11 +768,12 @@
    *  period – {start, end} of the bulk file, used when there is no search term report (optional)
    *  currency – ISO code for the amounts in the explanations (default: the report's, else USD)
    *  window – {days, coveredDays, reports, bulkDays} describing the window (optional)
+   *  bulkDays – how many days the bulk file's own numbers cover, when that differs from the report's (optional)
    *  plan – from planInputs, plus {changes, outcomes}: what was applied in Amazon and how earlier changes did.
    *         Bids are then judged on their own dates (see evidence) and changes that are too new wait.
    *  planRecs – the plan's recommendations, for views that only show other dates
    */
-  function analyze({ bulk, st, sb, sbKw: sbKwHistory, tg, window: win, period, currency, plan: P, planRecs, custom, settings: userSettings = {} }) {
+  function analyze({ bulk, st, sb, sbKw: sbKwHistory, tg, window: win, bulkDays, period, currency, plan: P, planRecs, custom, settings: userSettings = {} }) {
     setCurrency(currency || (st && st.currency));
     const S = Object.assign({}, DEFAULT_SETTINGS, userSettings);
     const T = S.targetAcos / 100;
@@ -797,7 +798,7 @@
     // Averages per day use the days that have data, not the length of the window: 7 days of reports in a
     // 30-day window are 7 days of spend. Campaign metrics come from the bulk file outside a window.
     const covered = (x) => (x ? clamp(x, 1, Math.max(days, 1)) : Math.max(days, 1));
-    const campDays = covered(useWin && win && win.coveredDays); const termDays = useWin ? campDays : covered(st && st.coveredDays);
+    const campDays = !useWin && bulkDays ? bulkDays : covered(useWin && win && win.coveredDays); const termDays = useWin ? campDays : covered(st && st.coveredDays);
     const firstDay = P && useWin ? stRows.reduce((a, r) => (r.date && r.date < a ? r.date : a), periodEnd) : ''; // reports may not reach back all the way
     const wl = win && win.custom ? `${days} selected days` : `last ${firstDay ? Math.min(days, daysBetween(firstDay, periodEnd)) : days} days`;
 
@@ -870,7 +871,15 @@
       const m = rows ? recentOf(rows) : k ? (c ? c.m : emptyM()) : total;
       let a = m.sales ? m.spend / m.sales : m.spend ? Infinity : 0;
       if (k) { const acc = acosNow(''); const few = 3 * accountAov; if (isFinite(acc) && acc > 0) a = (m.spend + few * acc) / (m.sales + few); }
+      // far worse all of a sudden: the steps start from where it was, they don't protect the jump
+      const was = k && P && P.kwEnd ? acosBefore(k) : 0; if (was && a > was * 1.5) a = was;
       nowCache.set(k, a); return a;
+    };
+    let kwCamp = null;
+    /** ACOS of a campaign over the plan's days without the newest two weeks; 0 when it sold too little to tell. */
+    const acosBefore = (k) => {
+      if (!kwCamp) { kwCamp = new Map(); syncIds(P.kw || []).forEach((r) => { const n = nk(r.campaignName); if (!kwCamp.has(n)) kwCamp.set(n, []); kwCamp.get(n).push(r); }); }
+      const m = between(kwCamp.get(k) || [], P.kwStart, addDays(P.kwEnd, -14)).m; return m.orders >= 8 ? m.spend / m.sales : 0;
     };
     const aimFor = (now, goal) => { const st = clamp((+S.targetStep || 10) / 100, 0.05, 1); return st >= 1 || !(now > goal * 1.1) ? goal : Math.max(goal, Math.min(now * (1 - st), Math.max(goal * 3, 1))); };
     const aimOf = (name) => aimFor(acosNow(name), name ? tOf(name) : T);
@@ -882,9 +891,9 @@
     const K = 15; // pseudo-clicks of prior: a target with 15 clicks is judged half on its own data, half on its campaign's
     const estCvr = (m, name) => (m.orders + K * cvrPrior(name)) / (m.clicks + K);
     /** Confidence (0-1) that a term/target converts below the break-even rate for the target ACOS. */
-    const belowBreakEven = (m, name) => {
+    const belowBreakEven = (m, name, at) => {
       const cpc = m.clicks ? m.spend / m.clicks : 0; if (!cpc) return 0;
-      const pBE = Math.min(0.95, cpc / cpaAim(name)); // CVR needed at this CPC to hit what this round aims for
+      const pBE = Math.min(0.95, cpc / (at ? campAov(name) * at : cpaAim(name))); // CVR needed at this CPC to hit what this round aims for
       return 1 - poissonCdf(Math.floor(m.orders + 1e-9), m.clicks * pBE);
     };
 
@@ -969,6 +978,17 @@
       e.allLabel = `last ${Math.min(S.planDays, spanTo(rows, end))} days`;
       return e;
     };
+    // A long report spreads a keyword's clicks evenly over its days, so a change of the last days hides in the average.
+    // The newest two weeks count on their own where a report shows them apart from older days.
+    const lately = (rows, end, line, cur) => {
+      const from = addDays(end, -13); const l = rows.filter((r) => r.date >= from && r.date <= end && (r.m.clicks || r.m.sales)); if (!l.length) return null;
+      const w = between(l, from, end, line, cur); return w.m.clicks >= 10 ? w : null;
+    };
+    // Placement boosts multiply a bid: $0.05 with +850% pays up to $0.48.
+    const boosts = new Map(); model.placements.forEach((pl) => { if (!/amazon business/i.test(pl.placement)) put(boosts, pl.campaignId, +pl.percentage || 0); });
+    const boostOf = (cid) => { const l = boosts.get(cid) || []; return { low: l.length > 2 ? Math.min(...l) : 0, high: Math.max(0, ...l) }; };
+    /** The minimum bid stops cuts. It never lifts a bid that is lower, and boosted bids may go lower. */
+    const floorOf = (cid, cur) => Math.max(0.02, Math.min(cur, S.minBid / (1 + boostOf(cid).low / 100)));
     const waiting = [];
     /** Too soon to change this again? It needs 5 days and 10 clicks with the new value, or waitDays days. */
     const tooNew = (line, rows, fresh, days, need, what) => {
@@ -1096,8 +1116,8 @@
     const failedBefore = (key, cur, next) => { const o = learned.last.get(key) || learned.last.get(key.replace(/\|#[^|]*$/, '')); return o && o.r === 'worse' && o.dir && o.dir === Math.sign(next - cur) ? ` The last ${o.dir > 0 ? 'raise' : 'cut'} (${niceDay(o.change.d)}) did worse than before, so this one is not ticked.` : ''; };
 
     // ---- 1. Harvest converting search terms
-    // Needs harvestMinOrders orders (default 2). One-order terms are listed, unticked, as candidates:
-    // one sale is not enough evidence to move a search into its own campaign and block it in the source.
+    // Needs harvestMinOrders orders (default 2). One sale says nothing yet: in two accounts, searches with one order
+    // from a few clicks went on to convert at 5%, half of the account's rate.
     // One search gets one new keyword, however many campaigns it sold in: the best one is the source, and the
     // orders of campaigns that advertise the same products count together.
     const fits = (t, words) => { const x = kwText(t); return !!x && x.length <= 80 && x.split(/\s+/).length <= words; }; // Amazon's limits for keywords and negatives
@@ -1120,24 +1140,21 @@
       const m = sources.length > 1 ? derive(sources.reduce((a, x) => addM(a, x.m), emptyM())) : t.m; const T1 = tOf(t.campaignName);
       if (m.acos > T1 * S.harvestMaxAcosMultiple) return;
       const g = model.adGroups.get(t.adGroupId); const c = campById.get(t.campaignId);
-      const strong = m.orders >= S.harvestMinOrders;
-      if (!strong && m.acos > T1) return;
+      if (m.orders < S.harvestMinOrders - 0.05) return;
       // value-based starting bid: order value x (smoothed) conversion rate x target ACOS
       const aov = m.sales / m.orders;
       const ideal = aov * estCvr(m, t.campaignName) * aimOf(t.campaignName);
       const cap = m.acos > T1 && m.cpc ? m.cpc : Math.max(m.cpc || 0, (c && c.m.cpc) || 0, g.defaultBid || 0) * 1.3 || S.maxBid;
       const bid = r2(clamp(Math.min(ideal, cap), S.minBid, S.maxBid));
-      const pr = !strong ? 'low' : m.orders >= 3 ? 'high' : 'medium';
+      const pr = m.orders >= 3 ? 'high' : 'medium';
       const also = sources.length > 1 ? ` across ${new Set(sources.map((x) => x.campaignName)).size > 1 ? `${new Set(sources.map((x) => x.campaignName)).size} campaigns` : `${sources.length} ad groups`}` : '';
       const h = add({
-        category: 'harvest', priority: pr, selected: strong,
+        category: 'harvest', priority: pr, selected: true,
         campaignName: t.campaignName, adGroupName: t.adGroupName, campaignId: t.campaignId, adGroupId: t.adGroupId,
         target: t.term, targetType: asin ? 'ASIN' : 'Exact keyword',
         current: null, proposed: bid, unit: '$', field: 'Bid',
-        action: strong ? (asin ? 'Target ASIN in manual campaign' : 'Add as Exact keyword in manual campaign') : 'Harvest candidate (1 order)',
-        reason: strong
-          ? `${cnt(m.orders)} orders${also}, ${fmt$(m.sales)} sales at ${fmtP(m.acos)} ACOS${useWin ? ` in the ${wl}` : ''}. Move it into a manual Exact campaign to control its bid directly. Starting bid = order value ${fmt$(aov)} x expected conversion ${fmtP(estCvr(m, t.campaignName))} x ${pOf(t.campaignName)}%${bid < r2(ideal) ? ', limited to 1.3x what a click costs today' : bid > r2(ideal) ? ', raised to your minimum bid' : ''}.`
-          : `1 order (${fmt$(m.sales)}) at ${fmtP(m.acos)} ACOS from ${cnt(m.clicks)} click${m.clicks >= 1.05 ? 's' : ''}. Promising but one sale is not proof: tick to harvest now, or wait until it converts again.`,
+        action: asin ? 'Target ASIN in manual campaign' : 'Add as Exact keyword in manual campaign',
+        reason: `${cnt(m.orders)} orders${also}, ${fmt$(m.sales)} sales at ${fmtP(m.acos)} ACOS${useWin ? ` in the ${wl}` : ''}. Move it into a manual Exact campaign to control its bid directly. Starting bid = order value ${fmt$(aov)} x expected conversion ${fmtP(estCvr(m, t.campaignName))} x ${pOf(t.campaignName)}%${bid < r2(ideal) ? ', limited to 1.3x what a click costs today' : bid > r2(ideal) ? ', raised to your minimum bid' : ''}.`,
         impact: { type: 'growth', value: m.sales },
         m, sourceSkus: g.ads.filter((a) => a.state === 'enabled').map((a) => ({ sku: a.sku, asin: a.asin })),
       });
@@ -1151,7 +1168,7 @@
           if (x === t) h.reason += ` Brand term ("${brandHit}"): no negative is added to the source campaign, so it keeps serving this search alongside the new keyword.`;
         } else if (!isNegated(x.campaignId, x.adGroupId, x.term)) {
           add({
-            category: 'negative', priority: pr, selected: strong, linked: h.key, isolation: true,
+            category: 'negative', priority: pr, selected: true, linked: h.key, isolation: true,
             campaignName: x.campaignName, adGroupName: x.adGroupName, campaignId: x.campaignId, adGroupId: x.adGroupId,
             target: x.term, targetType: asin ? 'Negative ASIN' : 'Negative Exact',
             current: null, proposed: asin ? 'Negative ASIN' : 'Negative Exact', unit: '', field: 'Match Type',
@@ -1237,11 +1254,22 @@
       // The plan judges a bid on its own dates and on the bid that was in force then, so a bid that was just
       // changed is not changed again for the same clicks.
       const key = keyOf('bid', t.campaignId, t.adGroupId, t.text, 'Bid', t.keywordId || t.targetId); const line = lineOf(key, cur); const rows = P && P.kw ? targetRows(t, c.name) : null;
+      const low = floorOf(t.campaignId, cur); const high = Math.max(S.maxBid, cur);
+      // far more than one round's step up, and too expensive since: put it back at once
+      if (rows && line.last && +line.last.f > 0 && cur > +line.last.f * 1.6) {
+        const since = between(rows.filter((r) => r.date >= line.last.d), line.last.d, P.kwFresh); const was = r2(+line.last.f);
+        if (since.m.clicks >= 5 && (since.m.sales ? since.m.acos > T1 : belowBreakEven(since.m, c.name, T1) >= 0.6)) {
+          const n = Math.max(1, daysIn(kwDays, since.from, P.kwFresh));
+          add(Object.assign({}, kind, { priority: 'high', entityRef: t, current: r2(cur), proposed: was, unit: '$', field: 'Bid', action: 'Undo raise', m: since.m, cut: since.m.spend / n * 0.5, undo: true,
+            reason: `The bid went from ${fmt$(was)} to ${fmt$(cur)} on ${niceDay(line.last.d)}. Since then a click costs ${fmt$(since.m.cpc)} and ${since.m.sales ? `ACOS is ${fmtP(since.m.acos)}` : `${cnt(since.m.clicks)} clicks brought no orders`}. This puts the old bid back.`, impact: { type: 'savings', value: since.m.spend / n * 7 } }));
+          return;
+        }
+      }
       if (rows && tooNew(line, rows, P.kwFresh, kwDays, {}, kind)) return;
       const ev = rows ? evidence(rows, line, cur, P.kwStart, P.kwEnd, kwDays) : null;
       const m = ev ? ev.m : winM || t.m; const setting = ev ? ev.setting : cur; const long = ev ? ev.all.m : m;
       const mDays = ev ? ev.days : !winM ? (useWin && win && win.bulkDays) || Math.max(days, 1) : useTg && tgCamps.has(nk(c.name)) ? covered(tg.coveredDays) : campDays;
-      let nb = null; let reason = ''; let pr = 'medium'; let impact = { type: 'neutral', value: 0 };
+      let nb = null; let reason = ''; let pr = 'medium'; let impact = { type: 'neutral', value: 0 }; let newest = null;
       // Value-based bid: what a click is worth at target ACOS = order value x expected conversion x target ACOS.
       // Expected conversion blends the target's own data with its campaign's (K pseudo-clicks), so a target
       // with few clicks moves a little and one with many clicks moves to its own economics. Capped per cycle.
@@ -1256,23 +1284,28 @@
         const cvr = estCvr(m, c.name);
         const idealCpc = aov * cvr * T1; const stepCpc = aov * cvr * W; // what a click is worth at the target, and at this round's step
         // what a click cost against the bid of those days: usually less, more with placement boosts or "up and down"
-        const ratio = m.clicks >= 5 && m.cpc ? clamp(m.cpc / setting, 0.4, 2) : 0.85;
+        // clicks got dearer or cheaper lately (a new bid, boost or competitor): the new price counts
+        const now = ev && lately(rows, P.kwEnd, line, cur); const price = now && m.cpc && Math.abs(now.m.cpc / m.cpc - 1) > 0.3 ? now : null; const pay = price ? price.m.cpc : m.cpc;
+        const most = Math.max(2, (1 + boostOf(t.campaignId).high / 100) * (/up and down/i.test(c.strategy) ? 2 : 1));
+        const ratio = m.clicks >= 5 && pay ? clamp(pay / (price ? price.setting : setting), 0.4, most) : 0.85;
         let ideal = idealCpc / ratio; const gap = Math.abs(ideal / cur - 1); // how sure: against the target. How far: cuts go to the step, raises need the target
         if (W > T1 && ideal < cur) ideal = Math.min(cur, stepCpc / ratio);
         const isBrand = t.kind === 'keyword' && brandOf(t.text) && brandOf(t.text) !== 'own ASIN';
         const down = isBrand ? Math.min(10, downCap) : downCap; // defend own-brand searches
-        const capped = clamp(clamp(ideal, S.minBid, S.maxBid), cur * (1 - down / 100), cur * (1 + upCap / 100));
+        const capped = clamp(clamp(ideal, low, S.maxBid), cur * (1 - down / 100), cur * (1 + upCap / 100));
         const chg = capped / cur - 1;
         // no raise while its own ACOS is above target, whatever the campaign's conversion suggests; without sales, none
         // when the clicks cost over twice the bid either (they were paid at an older, higher bid)
-        const noRaise = chg > 0 && (aboveTarget(m, T1) || (!m.sales && m.clicks >= 5 && m.cpc > setting * 2));
+        const worse = now && (aboveTarget(now.m, T1) || !now.m.sales) && belowBreakEven(now.m, c.name, T1) >= 0.6; // good on average, but not in the newest two weeks
+        const noRaise = chg > 0 && (aboveTarget(m, T1) || worse || (!m.sales && m.clicks >= 5 && m.cpc > setting * 2));
         if (!noRaise && Math.abs(chg) >= 0.08 && (!ev || gap >= chance(m.orders + K * cvrPrior(c.name)))) {
           nb = capped;
-          const basis = `${cnt(m.clicks)} clicks, ${cnt(m.orders)} order${m.orders >= 0.95 && m.orders < 1.05 ? '' : 's'}${m.sales ? `, ${fmtP(m.acos)} ACOS` : ''}${ev ? ` (${ev.label})` : winM ? ` (${wl})` : useWin ? ' (bulk file dates: the search term report has no keyword column)' : ''}. A click is worth about ${fmt$(chg < 0 ? stepCpc : idealCpc)} at ${chg < 0 ? aimTxt(c.name) : pOf(c.name) + '% ACOS'} (order value ${fmt$(aov)} x expected conversion ${fmtP(cvr)}), you pay ${fmt$(m.cpc)}.`;
+          const basis = `${cnt(m.clicks)} clicks, ${cnt(m.orders)} order${m.orders >= 0.95 && m.orders < 1.05 ? '' : 's'}${m.sales ? `, ${fmtP(m.acos)} ACOS` : ''}${ev ? ` (${ev.label})` : winM ? ` (${wl})` : useWin ? ' (bulk file dates: the search term report has no keyword column)' : ''}. A click is worth about ${fmt$(chg < 0 ? stepCpc : idealCpc)} at ${chg < 0 ? aimTxt(c.name) : pOf(c.name) + '% ACOS'} (order value ${fmt$(aov)} x expected conversion ${fmtP(cvr)}), you pay ${fmt$(pay)}${price ? ` in the newest 14 days, ${price.m.sales ? `at ${fmtP(price.m.acos)} ACOS` : 'without a sale'}` : ''}.`;
+          if (price && chg < 0) newest = { m: price.m, days: Math.max(1, daysIn(kwDays, price.from, P.kwEnd)) };
           if (chg > 0) { reason = `Under-bid: ${basis} Raise the bid to win more of this traffic.`; pr = m.orders >= 2 ? 'high' : 'medium'; impact = { type: 'growth', value: m.sales * chg * 14 / mDays }; }
-          else { reason = `Over-paying: ${basis} Lower the bid toward that value.`; pr = m.spend >= cpa * 2 ? 'high' : 'medium'; impact = { type: 'savings', value: m.spend * -chg * 14 / mDays }; }
-          if (Math.abs(clamp(ideal, S.minBid, S.maxBid) / cur - 1) > Math.abs(chg) + 0.01) reason += ` Capped at ${chg > 0 ? '+' + upCap : '-' + down}% this cycle${isBrand && chg < 0 ? ' (brand keyword: cut gently to keep defending your brand)' : ''}.`;
-          else if (ideal > S.maxBid * 1.01 || ideal < S.minBid * 0.99) reason += ` Limited by your ${ideal > S.maxBid ? 'maximum' : 'minimum'} bid.`;
+          else { reason = `Over-paying: ${basis} Lower the bid toward that value.`; pr = m.spend >= cpa * 2 ? 'high' : 'medium'; const x = newest || { m, days: mDays }; impact = { type: 'savings', value: x.m.spend * -chg * 14 / x.days }; }
+          if (Math.abs(clamp(ideal, low, S.maxBid) / cur - 1) > Math.abs(chg) + 0.01) reason += ` Capped at ${chg > 0 ? '+' + upCap : '-' + down}% this cycle${isBrand && chg < 0 ? ' (brand keyword: cut gently to keep defending your brand)' : ''}.`;
+          else if (ideal > S.maxBid * 1.01 || ideal < low * 0.99) reason += ` Limited by your ${ideal > S.maxBid ? 'maximum' : 'minimum'} bid.`;
         }
       } else if ((ev ? !(P.bulkEnd && P.bulkEnd < addDays(P.kwEnd, -14)) : !winM && !(useWin && winCamp.has(nk(c.name)))) && t.m.impressions < S.lowImpressions && m.clicks < 3 && !aboveTarget(m, T1) && !aboveTarget(t.m, T1) && (c.m.acos <= T1 * 1.2 || c.m.orders === 0)) {
         nb = cur * 1.15;
@@ -1285,17 +1318,17 @@
         if (back) {
           const { now, old } = back; nb = back.nb; pr = 'high'; impact = { type: 'growth', value: (old.m.sales / old.n - now.m.sales / now.n) * 14 * 0.5 };
           reason = stoppedText(old, now, cur);
-          add(Object.assign({}, kind, { priority: pr, entityRef: t, current: r2(cur), proposed: r2(clamp(nb, S.minBid, S.maxBid)), unit: '$', field: 'Bid', action: 'Restore bid', restore: true, reason, impact, m: now.m })); return;
+          add(Object.assign({}, kind, { priority: pr, entityRef: t, current: r2(cur), proposed: r2(clamp(nb, low, high)), unit: '$', field: 'Bid', action: 'Restore bid', restore: true, reason, impact, m: now.m })); return;
         }
       }
       if (nb === null) return;
-      nb = r2(clamp(nb, S.minBid, S.maxBid));
-      if (Math.abs(nb - cur) < 0.02) return;
+      nb = r2(clamp(nb, low, high));
+      if (Math.abs(nb - cur) < Math.min(0.02, cur * 0.1)) return;
       const failed = failedBefore(key, cur, nb);
-      add(Object.assign({}, kind, { priority: failed ? 'low' : pr, entityRef: t, current: r2(cur), proposed: nb, unit: '$', field: 'Bid', action: nb > cur ? 'Increase bid' : 'Decrease bid', reason: reason + failed, impact, m, cut: lossOf(m.spend / mDays, cur, nb) }));
+      add(Object.assign({}, kind, { priority: failed ? 'low' : pr, entityRef: t, current: r2(cur), proposed: nb, unit: '$', field: 'Bid', action: nb > cur ? 'Increase bid' : 'Decrease bid', reason: reason + failed, impact, m: newest ? newest.m : m, cut: newest ? lossOf(newest.m.spend / newest.days, cur, nb) : lossOf(m.spend / mDays, cur, nb) }));
     });
 
-    const bulkN = Math.max(1, P && P.bulkEnd ? daysBetween(P.bulkStart, P.bulkEnd) : (win && win.bulkDays) || days); // days behind the bulk file's own numbers
+    const bulkN = Math.max(1, P && P.bulkEnd ? daysBetween(P.bulkStart, P.bulkEnd) : (win && win.bulkDays) || bulkDays || days); // days behind the bulk file's own numbers
     // ---- 5. Placements
     model.placements.forEach((pl) => {
       const c = spC.find((x) => x.id === pl.campaignId); if (!c || c.state !== 'enabled') return;
@@ -1311,6 +1344,7 @@
       const right = Math.round((100 + setting) * clamp(m.cpc && cm.cpc ? (cvP / m.cpc) / (cvC / cm.cpc) : 1, 0.3, 3) - 100);
       let np = null; let reason = ''; let pr = 'medium'; let impact = { type: 'neutral', value: 0 };
       if (m.orders >= 1 && m.acos <= T1 * 0.8 && m.acos < cm.acos && right >= cur + 5) {
+        if (bulkN < 7) return; // a few days are chance
         np = Math.min(S.placementMaxPct, cur + 25, right);
         reason = `${label} converts at ${fmtP(m.acos)} ACOS (campaign: ${fmtP(cm.acos)}). Bid up on this placement.`;
         pr = m.orders >= 2 ? 'high' : 'medium'; impact = { type: 'growth', value: m.sales * 0.15 * 14 / bulkN };
@@ -1373,20 +1407,29 @@
     });
 
     // ---- 7. Product ads in shared ad groups bleeding spend
-    model.ads.forEach((a) => {
+    // A product spread over many campaigns never spends enough in one of them to be judged there, so the same product
+    // counts together (by ASIN, whatever the SKU).
+    const prodKey = (a) => String(a.asin || a.sku).toUpperCase();
+    const prods = new Map(); model.ads.forEach((a) => { const k = prodKey(a); if (!prods.has(k)) prods.set(k, { m: emptyM(), groups: 0 }); const x = prods.get(k); addM(x.m, a.m); if (a.m.clicks) x.groups++; }); prods.forEach((x) => derive(x.m));
+    const noSale = (x) => !x.m.orders && x.groups > 1 && x.m.spend >= accountAov * aimOf('') * 2 && belowBreakEven(x.m, '') >= 0.95;
+    const adsOff = new Map(); // ad group -> product ads this plan pauses: one always stays on
+    model.ads.slice().sort((a, b) => b.m.spend - a.m.spend).forEach((a) => {
       if (a.state !== 'enabled') return;
       const ac = spC.find((x) => x.id === a.campaignId); if (ac && ac.state !== 'enabled') return;
       const g = model.adGroups.get(a.adGroupId); if (!g || g.state !== 'enabled' || g.ads.filter((x) => x.state === 'enabled').length < 2) return;
       const T1 = tOf(a.campaignName); const W = aimOf(a.campaignName); const cpa = a.m.orders ? a.m.aov * W : accountAov * W;
       const bad = (a.m.orders === 0 && a.m.spend >= cpa * 2) || (a.m.orders > 0 && a.m.acos > Math.max(T1 * 2.5, W * 1.5) && a.m.spend >= cpa * 3);
-      if (!bad) return;
+      const all = prods.get(prodKey(a)); const nowhere = !bad && a.m.clicks > 0 && noSale(all);
+      if (!bad && !nowhere) return;
+      const off = adsOff.get(g.id) || 0; if (off + 1 >= g.ads.filter((x) => x.state === 'enabled').length) return; adsOff.set(g.id, off + 1);
       add({ category: 'productAd', priority: a.m.spend >= cpa * 4 ? 'high' : 'medium', campaignName: a.campaignName, adGroupName: a.adGroupName, campaignId: a.campaignId, adGroupId: a.adGroupId, entityRef: a,
         target: `${a.sku}${a.asin ? ' · ' + a.asin : ''}`, targetType: 'Product ad', current: 'enabled', proposed: 'paused', unit: '', field: 'State',
         action: 'Pause product ad in this ad group',
-        reason: a.m.orders ? `ACOS ${fmtP(a.m.acos)} on ${fmt$(a.m.spend)} spend in a shared ad group. It takes budget from the products that convert profitably here.` : `${fmt$(a.m.spend)} spend with no orders in a shared ad group.`,
+        reason: nowhere ? `No orders anywhere: this product spent ${fmt$(all.m.spend)} on ${cnt(all.m.clicks)} clicks in ${all.groups} ad groups. Its budget goes to the products that sell here.` : a.m.orders ? `ACOS ${fmtP(a.m.acos)} on ${fmt$(a.m.spend)} spend in a shared ad group. It takes budget from the products that convert profitably here.` : `${fmt$(a.m.spend)} spend with no orders in a shared ad group.`,
         impact: { type: 'savings', value: (a.m.spend - a.m.sales * T1) * 14 / bulkN }, m: a.m, cut: a.m.spend / bulkN });
     });
 
+    const runsOutOf = (cs) => { const n = Math.max(1, cs.days); return n >= 7 && (cs.util >= S.budgetCapUtil / 100 || (cs.cappedDays !== null && cs.cappedDays >= 5 && cs.cappedDays >= n * 0.3)); };
     // ---- 7b. New campaigns: a budget belongs to a campaign, so one keyword or product can take nearly all of it.
     // Keywords go short when that budget runs out (when it doesn't, their bid is the reason: see the bid rules). Products
     // go short in a shared ad group whatever the budget, because Amazon picks one of them for each search. The ones that
@@ -1398,12 +1441,12 @@
       const canShow = (a) => !a.eligibility || !/ineligible|not eligible/i.test(a.eligibility);
       const alone = liveAds.filter((a) => model.adGroups.get(a.adGroupId).ads.filter((x) => x.state === 'enabled').length === 1); // products with a place of their own
       const homeOf = (a) => { const l = alone.filter((x) => nameOf(x) === nameOf(a) || (a.asin && x.asin === a.asin)); return l.find((x) => x.m.impressions || nameOf(x) === nameOf(a)) || l[0] || null; };
-      const allAds = new Map(); liveAds.forEach((a) => put(allAds, nameOf(a), a)); const clicksOf = (sku) => (allAds.get(sku) || []).reduce((x, a) => x + a.m.clicks, 0);
+      const had = (a) => (prods.get(prodKey(a)) || { m: a.m }).m.clicks; const given = new Set(); // products that got a campaign of their own in this plan
       const waits = new Set(waiting.map((w) => `${w.adGroupId || ''}|${w.target}`));
       const seen = (t, c) => (P && P.kw ? between(targetRows(t, c.name), addDays(P.kwEnd, -(S.planBidDays - 1)), P.kwEnd).m : (useTg && tgCamps.has(nk(c.name)) && (tgById.get(t.keywordId || t.targetId) || tgByKey.get(tKey(c.name, t.adGroupName, t.text, t.kind === 'keyword' ? t.matchType : '-')))) || t.m);
       const adsOf = (g) => g.ads.filter((a) => a.state === 'enabled').map((a) => ({ sku: a.sku, asin: a.asin }));
       const itemOf = (t, bid) => (t.kind === 'keyword' ? { text: t.keywordText, match: t.matchType.toLowerCase(), bid } : { text: t.text, expression: t.expression, bid });
-      const sumM = (l) => derive(l.reduce((a, m) => addM(a, m), emptyM())); const quote = (l) => l.map((x) => `"${x}"`).join(', ');
+      const sumM = (l) => derive(l.reduce((a, m) => addM(a, m), emptyM())); const quote = (l) => [...new Set(l)].map((x) => `"${x}"`).join(', ');
       const ideas = [];
       const propose = (c, suffix, o) => {
         const home = harvestHome(model, c.name.replace(/ \| (exact|test|products|top) \| pamz( \d+)?$/i, '').slice(0, 125 - suffix.length), suffix);
@@ -1412,10 +1455,10 @@
         const spec = { name: home.name, campaignId: home.campaign ? home.campaign.id : '', targeting: o.targeting, budget: home.campaign ? home.campaign.budget : o.budget, strategy: 'down', portfolioId: (c.row && c.row.portfolioId) || '', groups: o.groups, pause: o.pause || [] };
         ideas.push({ c, o, spec, poor });
       };
-      spC.forEach((c) => {
+      spC.slice().sort((a, b) => b.m.spend - a.m.spend).forEach((c) => {
         if (c.state !== 'enabled' || /\| (test|products|top) \| pamz( \d+)?$/i.test(c.name)) return;
         const cs = campaignStats.find((x) => x.id === c.id); const T1 = tOf(c.name); const n = Math.max(1, cs.days);
-        const full = n >= 7 && (cs.util >= S.budgetCapUtil / 100 || (cs.cappedDays !== null && cs.cappedDays >= 5 && cs.cappedDays >= n * 0.3));
+        const full = runsOutOf(cs);
         const runsOut = cs.cappedDays ? `its budget runs out (${cs.cappedDays} of ${n} days)` : `its budget is used up (${fmtP(Math.min(1, cs.util)).replace('.0%', '%')})`;
         const worthClick = campAov(c.name) * cvrPrior(c.name) * aimOf(c.name) / 0.85; const start = (cur) => r2(clamp(clamp(worthClick, cur * 0.6, cur), S.minBid, S.maxBid)); // not above what it bids now, and lower when a click isn't worth that
         const testBudget = (items) => Math.max(Math.min(5, S.harvestBudget), Math.min(S.harvestBudget, Math.ceil(items.reduce((a, x) => a + x, 0) * 0.85 * 2.5))); // about 2-3 clicks a day for each
@@ -1457,7 +1500,7 @@
           const top = ads.slice().sort((a, b) => b.m.spend - a.m.spend)[0];
           ads.forEach((a) => {
             if (!canShow(a)) return; const own = homeOf(a); if (own && (own.m.impressions || nameOf(own) === nameOf(a))) return; // it has its own ad group already: its bids decide there
-            if (a !== top && clicksOf(nameOf(a)) < 5 && a.m.clicks < clicks / ads.length * 0.25) {
+            if (a !== top && had(a) < 5 && !given.has(prodKey(a)) && a.m.clicks < clicks / ads.length * 0.25) {
               if (own) { asleep(a, g, own, `${nameOf(a)} hardly shows here: ${nameOf(top)} takes ${fmtP(spend ? top.m.spend / spend : 0).replace('.0%', '%')} of the spend.`, true); return; }
               few.push({ a, g }); from = from || { top, share: spend ? top.m.spend / spend : 0, n: ads.length };
             } else if (full && c.m.acos > T1 && a.m.orders >= 5 && a.m.acos <= Math.min(T1, skuTarget(a.sku) / 100) && a.m.spend < spend * 0.8) {
@@ -1468,7 +1511,7 @@
         const bidIn = (g) => { const l = model.targets.filter((t) => t.adGroupId === g.id && t.state === 'enabled' && t.effBid).map((t) => t.effBid); const mid = l.length ? l.reduce((a, x) => a + x, 0) / l.length : g.defaultBid; return Math.min(mid || c.m.cpc || S.minBid, c.m.cpc ? c.m.cpc / 0.85 : Infinity); };
         const groupFor = (x, bid) => ({ name: nameOf(x.a), products: [{ sku: x.a.sku, asin: x.a.asin }], bid, items: [], negatives: [] });
         if (few.length) {
-          const l = [...new Map(few.map((x) => [nameOf(x.a), x])).values()].slice(0, 5); const bids = l.map((x) => start(bidIn(x.g)));
+          const l = [...new Map(few.map((x) => [prodKey(x.a), x])).values()].sort((a, b) => b.a.m.orders - a.a.m.orders || b.a.m.impressions - a.a.m.impressions).slice(0, 5); l.forEach((x) => given.add(prodKey(x.a))); const bids = l.map((x) => start(bidIn(x.g)));
           propose(c, 'Products | PAMZ', { type: 'products', targeting: 'auto', groups: l.map((x, i) => groupFor(x, bids[i])), budget: testBudget(bids), pause: few.filter((x) => l.some((y) => nameOf(y.a) === nameOf(x.a))).map((x) => ({ kind: 'ad', id: x.a.adId, text: nameOf(x.a) })), m: sumM(l.map((x) => x.a.m)),
             value: testBudget(bids) * 14 / Math.max(0.1, bids[0]) * cvrPrior(c.name) * accountAov * 0.5,
             reason: `${from.n} products share one ad group. ${nameOf(from.top)} takes ${fmtP(from.share).replace('.0%', '%')} of the spend and ${l.map((x) => nameOf(x.a)).join(', ')} hardly ${l.length > 1 ? 'show' : 'shows'}. An Auto campaign with an ad group for each product gives ${l.length > 1 ? 'them' : 'it'} a chance.` });
@@ -1479,11 +1522,12 @@
             reason: `${l.map((x) => nameOf(x.a)).join(', ')} ${l.length > 1 ? 'sell' : 'sells'} at ${fmtP(m.acos)} ACOS, but ${runsOut} on products above target. With a budget of ${l.length > 1 ? 'their' : 'its'} own ${l.length > 1 ? 'they keep' : 'it keeps'} running all day. The old ad${l.length > 1 ? 's stay' : ' stays'} on, so no sales are lost.` });
         }
       });
-      // not everything at once: new budgets add at most a quarter to what the account spends a day
-      let extra = 0; const room = Math.max(20, daily * 0.25);
+      // not everything at once: at most 3 new campaigns, and their budgets add at most a quarter to what the account
+      // spends a day (a tenth while its ACOS is far above target: a test costs money before it sells)
+      let extra = 0; let made = 0; let left = 0; const room = Math.max(20, daily * (acosNow('') > T * 1.5 ? 0.1 : 0.25));
       ideas.sort((a, b) => b.o.value - a.o.value).forEach(({ c, o, spec, poor }) => {
         const nItems = spec.groups.reduce((a, g) => a + g.items.length, 0); const key = ['create', c.id, '', spec.name, spec.campaignId ? 'Items' : 'Daily Budget'].join('|');
-        const old = learned.last.get(key); const lost = poor || (old && old.r === 'worse'); const cost = spec.campaignId ? 0 : spec.budget; const later = !lost && extra > 0 && extra + cost > room; if (!later && !lost) extra += cost;
+        const old = learned.last.get(key); const lost = poor || (old && old.r === 'worse'); const cost = spec.campaignId ? 0 : spec.budget; const later = !lost && !!cost && (made >= 3 || (extra > 0 && extra + cost > room)); if (later && ++left > 3) return; if (!later && !lost && cost) { extra += cost; made++; }
         add(Object.assign(createBase(spec), { priority: lost ? 'low' : 'medium', selected: !later && !lost, later, campaignName: c.name, campaignId: c.id, create: o.type, m: o.m, impact: { type: 'growth', value: o.value },
           reason: o.reason + (lost ? poor || ' The last campaign made from here did not sell, so this one is not ticked.' : later ? ' Kept for the next round: other new campaigns go first.' : ''), items: nItems }));
         if (!later && !lost) spec.pause.forEach((x) => { const r = x.kind === 'target' && recs.find((y) => y.category === 'bid' && y.entityRef && (y.entityRef.keywordId || y.entityRef.targetId) === x.id); if (r) { r.selected = r.defaultSelected = false; r.later = true; r.reason += ' Not needed now: it moves to a campaign of its own.'; } });
@@ -1506,7 +1550,7 @@
     let sbIn = sb && sb.rows && sb.rows.length ? sb : null;
     if (!sbIn && tgSB.length) sbIn = { rows: tgSB, startDate: tg.startDate, endDate: tg.endDate, fromTargeting: true };
     const sbKw = sbKwHistory && sbKwHistory.rows.length ? sbKwHistory.rows : sbIn && !sbIn.fromTargeting && !sbIn.rows.some((r) => r.targeting) && tgSB.length ? tgSB : null;
-    const sbRes = sbIn ? analyzeSB(sbIn, bulk.sb, { S, tOf: sbTarget, T, aimFor, lossOf, add, accountAov, accountCvr, brandOf, protectedTerms, fits, upCap, downCap, own: P && sbKw ? { chance, keyOf, lineOf, tooNew, evidence, failedBefore, revive, aimBack, start: (sbKwHistory && sbIn.startDate) || '', end: P.sbEnd, fresh: P.sbFresh, days: sbDaysSet } : null, kwRows: sbKw, kwDays: sbKwHistory ? sbKwHistory.coveredDays : 0, dataDays: sbIn.fromTargeting ? tg.coveredDays : sbIn.coveredDays }) : null;
+    const sbRes = sbIn ? analyzeSB(sbIn, bulk.sb, { S, tOf: sbTarget, T, aimFor, lossOf, add, accountAov, accountCvr, brandOf, protectedTerms, fits, upCap, downCap, own: P && sbKw ? { lately, chance, keyOf, lineOf, tooNew, evidence, failedBefore, revive, aimBack, start: (sbKwHistory && sbIn.startDate) || '', end: P.sbEnd, fresh: P.sbFresh, days: sbDaysSet } : null, kwRows: sbKw, kwDays: sbKwHistory ? sbKwHistory.coveredDays : 0, dataDays: sbIn.fromTargeting ? tg.coveredDays : sbIn.coveredDays }) : null;
 
     // ---- 9. Slowly toward the target: while a campaign is above it, one round takes out at most roundCut % of its spend,
     // the worst first. What doesn't fit is listed, not ticked, and comes back with the next bulk file.
@@ -1536,7 +1580,7 @@
       const a = stRows && useWin && periodEnd ? recentOf(stRows) : total; const b = sbRes ? sbRes.recent() : emptyM(); const m = { spend: a.spend + b.spend, sales: a.sales + b.sales };
       const now = m.sales ? m.spend / m.sales : m.spend ? Infinity : 0; return { now, aim: aimFor(now, T), goal: T };
     };
-    const byCamp = new Map(); recs.forEach((r) => { if (r.cut > 0 && r.selected && !r.infoOnly) put(byCamp, (r.sb ? 'sb|' : 'sp|') + nk(r.campaignName), r); });
+    const byCamp = new Map(); recs.forEach((r) => { if (r.cut > 0 && r.selected && !r.infoOnly && !r.undo) put(byCamp, (r.sb ? 'sb|' : 'sp|') + nk(r.campaignName), r); });
     byCamp.forEach((l, k) => {
       const isSb = k.startsWith('sb|'); const name = l[0].campaignName; let perDay = 0;
       if (isSb) { const c = sbRes && sbRes.campaigns.find((x) => nk(x.name) === nk(name)); if (!c || !(sbRes.aimOf(name) > sbTarget(name) + 1e-9)) return; perDay = c.m.spend / Math.max(sbRes.dataDays, 1); } else { if (!(aimOf(name) > tOf(name) + 1e-9)) return; const cs = campaignStats.find((x) => nk((campById.get(x.id) || {}).name) === nk(name)); perDay = cs ? cs.avgDaily : 0; }
@@ -1550,6 +1594,20 @@
       });
     });
 
+    // Raises one after the other: where the budget runs out it comes first, because dearer clicks only use it up sooner
+    // (keywords far better than the rest still go up, they get a larger part of it). Bids and a placement boost on top
+    // of each other would lift the price of a click twice.
+    const wait = (r, why) => { r.selected = r.defaultSelected = false; r.later = true; r.reason += ` Kept for the next round: ${why}`; };
+    const isRaise = (r) => !r.sb && r.selected && !r.restore && !r.infoOnly && typeof r.current === 'number' && +r.proposed > r.current;
+    const raises = new Map(); recs.forEach((r) => { if (/^(bid|placement)$/.test(r.category) && isRaise(r)) put(raises, r.campaignId, r); });
+    raises.forEach((l, cid) => {
+      const cs = campaignStats.find((x) => x.id === cid); if (!cs) return; const own = cs.m.acos;
+      if (runsOutOf(cs)) l.filter((r) => !(r.m.orders >= 1 && r.m.acos <= own * 0.6)).forEach((r) => wait(r, 'the budget of this campaign runs out, so a higher bid would buy fewer clicks.'));
+      const bids = l.filter((r) => r.category === 'bid' && r.selected); const all = model.targets.filter((t) => t.campaignId === cid).reduce((a, t) => a + t.m.spend, 0);
+      const part = bids.reduce((a, r) => a + ((r.entityRef && r.entityRef.m.spend) || 0), 0);
+      if (all && part >= all * 0.25) l.filter((r) => r.category === 'placement' && r.selected).forEach((r) => wait(r, 'the bids go up first. Both at once would raise the price of a click twice.'));
+    });
+
     // campaigns that stopped are named on the plan page, also when no bid explains it
     if (P) spC.forEach((c) => { if (c.state === 'enabled') aimBack(c.name, campRows.get(nk(c.name)), periodEnd, stDaysSet, 0, tOf(c.name)); });
 
@@ -1561,7 +1619,7 @@
       r.stake = r2(r.cut > 0 ? r.cut * 14 * clamp(1 - (r.m.spend ? r.m.sales * g / r.m.spend : 0), 0.1, 1) : r.impact.type === 'growth' ? v * g : v);
     });
     const ranked = recs.filter((r) => r.priority !== 'low' && !r.later && !r.isolation && !r.custom).sort((a, b) => b.stake - a.stake); const sumStake = ranked.reduce((a, r) => a + r.stake, 0); let run = 0;
-    ranked.forEach((r, i) => { r.priority = r.restore || (run < sumStake * 0.5 && i < Math.max(1, ranked.length * 0.25)) ? 'high' : run < sumStake * 0.9 ? 'medium' : 'low'; run += r.stake; });
+    ranked.forEach((r, i) => { r.priority = r.restore || r.undo || (run < sumStake * 0.5 && i < Math.max(1, ranked.length * 0.25)) ? 'high' : run < sumStake * 0.9 ? 'medium' : 'low'; run += r.stake; });
     recs.forEach((r) => { if (r.later) r.priority = 'low'; else if (r.isolation) { const h = recs.find((x) => x.key === r.linked); if (h) { r.priority = h.priority; r.stake = 0; } } });
 
     // ---------------------------------------------- summaries
@@ -1820,7 +1878,8 @@
         const isBrand = !!brandOf(k.keyword.replace(/\+/g, ' '));
         const down = isBrand ? Math.min(10, downCap) : downCap;
         const g = clamp(raw, 1 - down / 100, 1 + upCap / 100);
-        if (!(g > 1 && aboveTarget(m, tOf(k.campaignName))) && Math.abs(g - 1) >= 0.08 && (!ev || gap >= own.chance(m.orders + 15 * prior))) {
+        const now = ev && own.lately(k.rows, own.end); const worse = now && (aboveTarget(now.m, goal) || !now.m.sales) && 1 - poissonCdf(Math.floor(now.m.orders + 1e-9), now.m.spend / (sbAov * goal)) >= 0.6;
+        if (!(g > 1 && (aboveTarget(m, goal) || worse)) && Math.abs(g - 1) >= 0.08 && (!ev || gap >= own.chance(m.orders + 15 * prior))) {
           f = g;
           const basis = `${cnt(m.clicks)} clicks, ${cnt(m.orders)} orders${m.sales ? `, ${fmtP(m.acos)} ACOS` : ''}${k.ntbPct ? `, ${fmtP(k.ntbPct)} new-to-brand` : ''} ${ev ? `(${ev.label})` : `over ${kd} days`}. A click is worth about ${fmt$(worth)} at ${g < 1 ? aimTxt(k.campaignName) : pOf(k.campaignName) + '% ACOS'}, you pay ${fmt$(m.cpc)}.`;
           if (g > 1) { reason = `Under-bid: ${basis}${tos} Raise the bid to win more of this traffic.`; pr = m.orders >= 2 ? 'high' : 'medium'; impact = { type: 'growth', value: m.sales * (g - 1) * 14 / (ev ? ev.days : kd) }; }
@@ -1841,7 +1900,7 @@
         if (pause) push(Object.assign(base, { campaignId: e.campaignId, adGroupId: e.adGroupId, entityRef: e, current: 'enabled', proposed: 'paused', unit: '', field: 'State', action: 'Pause SB keyword' }));
         else {
           if (!cur) return;
-          const nb = r2(clamp(cur * f, S.minBid, S.maxBid)); if (Math.abs(nb - cur) < 0.02) return;
+          const nb = r2(clamp(cur * f, Math.min(S.minBid, cur), Math.max(S.maxBid, cur))); if (Math.abs(nb - cur) < Math.min(0.02, cur * 0.1)) return;
           const failed = own ? own.failedBefore(key, cur, nb) : ''; if (failed) { base.reason += failed; base.priority = 'low'; }
           push(Object.assign(base, { campaignId: e.campaignId, adGroupId: e.adGroupId, entityRef: e, current: r2(cur), proposed: nb, unit: '$', field: 'Bid', action: back ? 'Restore SB bid' : nb > cur ? 'Increase SB bid' : 'Decrease SB bid' }));
         }

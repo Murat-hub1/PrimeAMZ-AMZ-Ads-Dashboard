@@ -241,6 +241,9 @@
     const last = S.reports.filter((r) => r.type === 'sp').sort((a, b) => b.end.localeCompare(a.end) || String(b.uploadedAt || '').localeCompare(String(a.uploadedAt || '')))[0];
     return last ? { start: last.start, end: last.end, guess: true } : { start: '', end: '' };
   }
+  /** The days behind the bulk file's own numbers: the ones in its name. The report uploaded with it can cover other dates. */
+  function bulkDates(p) { const f = E.fileDates(p.files && p.files.bulk); return f ? { start: f[0], end: f[1], named: true } : periodDates(p); }
+  const spanOf = (d) => (d.start && d.end ? E.daysBetween(d.start, d.end) : 0);
   const anchorEnd = () => S.period.end || periodDates(S.period).end;
   const winLabel = () => { if (!S.result || S.result.window.mode !== 'window') return ''; const w = S.result.window; return w.custom ? `${fmtDate(w.start)} – ${fmtDateY(w.end)} · ${w.days} days` : `Last ${w.days} days · ${fmtDate(w.start)} – ${fmtDateY(w.end)}`; };
   const winWords = (w) => (w.custom ? `the ${w.days} selected days` : `the last ${w.days} days`);
@@ -268,7 +271,7 @@
   }
   /** One plan per bulk file: what to change today. It picks its own dates and never depends on the date menu. */
   async function buildPlan(settings) {
-    const p = S.period; const pd = periodDates(p); const i = S.periods.findIndex((x) => x.id === p.id); const next = i > 0 ? S.periods[i - 1].uploadedAt : ''; const until = next ? isoDay(next) : '';
+    const p = S.period; const pd = bulkDates(p); const i = S.periods.findIndex((x) => x.id === p.id); const next = i > 0 ? S.periods[i - 1].uploadedAt : ''; const until = next ? isoDay(next) : '';
     const metas = S.reports.filter((r) => !until || r.start <= until); const last = metas.map((r) => r.end).concat(pd.end || []).sort().pop() || '';
     const from = last && E.addDays(last, -(settings.planDays + settings.settleDays + 7));
     const reports = await loadReports(metas.filter((r) => r.end >= from));
@@ -290,15 +293,17 @@
     let wStart = ''; let wEnd = ''; let n = 0; const custom = days === -1 && !!S.winRange;
     if (custom) { wStart = S.winRange.start; wEnd = S.winRange.end; n = E.daysBetween(wStart, wEnd); } else if (days > 0 && end) { wEnd = end; wStart = E.addDays(end, -(days - 1)); n = days; }
     let st = p.st || null; let sb = null; let sbKw = null; let win = null; S.prevWin = null; S.winNote = '';
-    const pd = periodDates(p); S.addedSt = null;
-    const bulkDays = p.start && p.end ? E.daysBetween(p.start, p.end) : (pd.start ? E.daysBetween(pd.start, pd.end) : 14);
+    const pd = periodDates(p); S.addedSt = null; const bulkDays = spanOf(bulkDates(p)) || 14;
+    // report and bulk file cover other dates: campaigns take their numbers from the report too, so all pages show the same days
+    const apart = !days && p.st && pd.start && !pd.guess && Math.abs(spanOf(pd) - bulkDays) > 2;
+    if (apart) { wStart = pd.start; wEnd = pd.end; n = spanOf(pd); }
     let range = [pd.start, pd.end];
     if (wStart) {
       const start = wStart; const end = wEnd; const days = n;
       const c = E.combineReports(await loadReports(reportsFor(['sp'], start, end)), start, end);
       if (c.rows.length) {
         st = { source: 'library', rows: c.rows, startDate: start, endDate: end, currency: p.st && p.st.currency };
-        win = { days, start, end, custom, coveredDays: c.coveredDays, reports: c.reports, bulkDays, used: c.used };
+        win = { days, start, end, custom: custom || apart, coveredDays: c.coveredDays, reports: c.reports, bulkDays, used: c.used };
         range = [start, end];
         const pr = historyTotals('sp', E.addDays(start, -days), E.addDays(start, -1));
         if (pr.coveredDays >= days * 0.8) S.prevWin = pr;
@@ -324,7 +329,7 @@
     }
     S.sbMeta = sb ? { coveredDays: sb.coveredDays, reports: sb.reports, days: E.daysBetween(range[0], range[1]) } : null;
     if (!viewOnly || !S.plan) { S.plan = null; S.plan = await buildPlan(settings); viewOnly = false; }
-    S.result = E.analyze({ bulk: p.bulk, st, sb, sbKw, tg, window: win, period: pd.guess && inBulk ? null : pd, currency: CUR, settings, planRecs: S.plan.recs });
+    S.result = E.analyze({ bulk: p.bulk, st, sb, sbKw, tg, window: win, bulkDays, period: pd.guess && inBulk ? null : pd, currency: CUR, settings, planRecs: S.plan.recs });
     // a summary report has one total per search term for its whole range: shorter dates can only be an estimate
     if (win && isAdmin() && (win.used || []).some((u) => { const m = S.reports.find((x) => x.id === u.id); return m && (u.granularity || m.granularity) === 'summary' && u.days < m.days; })) S.winNote = 'Estimated: a summary report covers more days than these dates, so its totals are split evenly by day. Daily reports give exact numbers.';
     else if (win && win.coveredDays < win.days && isAdmin()) S.winNote = `Reports cover ${win.coveredDays} of these ${win.days} days.`;
@@ -713,7 +718,7 @@
     const w = r.window; const out = [];
     if (w.mode === 'window') {
       out.push(`<span class="pill">${w.reports} SP report${w.reports > 1 ? 's' : ''} · ${w.coveredDays}/${w.days} days covered</span>`);
-      if (w.custom) out.push('<span class="pill">Custom dates</span>');
+      if (w.custom && S.winDays === -1) out.push('<span class="pill">Custom dates</span>');
       if (w.coveredDays < w.days) out.push(`<span class="pill warn-pill">${w.days - w.coveredDays} days missing</span>`);
     } else out.push(`<span class="pill">${r.stSource === 'report' ? 'Search term report included' : r.stSource === 'bulk' ? 'Search terms from bulk file' : 'No search term data'}</span>`);
     if (S.sbMeta) out.push(`<span class="pill">Sponsored Brands · ${S.sbMeta.coveredDays}/${S.sbMeta.days} days</span>`);
@@ -912,6 +917,8 @@
     const made = +((String((p.files && p.files.bulk) || '').match(/-(1[5-9]\d{11})(?=\D|$)/) || [])[1] || 0); // Amazon puts the download time in the file name
     const age = Math.floor((Date.now() - Math.min(+new Date(p.uploadedAt), made || Infinity)) / 86400000);
     if (age >= 8) out.push(box(`<b>This bulk file is ${age} days old.</b> Upload a new one first, so changes start from today's bids.`));
+    const bd = bulkDates(p); const n = bd.named ? spanOf(bd) : 0;
+    if (n && n < 14) out.push(box(`<b>This bulk file covers only ${n} day${n === 1 ? '' : 's'}.</b> Products and placements are judged on these dates. Choose the last 30 days when you download it from Amazon.`));
     const sp = historyRange('sp'); const up = isoDay(p.uploadedAt); const gap = sp ? E.daysBetween(sp.end, up) - 1 : 0;
     if (sp && gap > 14 && !(p.bulk.embeddedST && p.bulk.embeddedST.length)) out.push(box(`<b>The newest search term report ends ${fmtDateY(sp.end)}.</b> Add a newer one for up-to-date negatives and new keywords.`));
     const names = (l) => { const t = l.slice(0, 3).map((x) => `"${esc(x.campaign)}"`).join(', '); return l.length > 3 ? `${t} and ${l.length - 3} more` : t; };
@@ -1620,12 +1627,12 @@
     ['targetAcos', 'Target ACOS', '%', 'The ACOS every rule optimises toward.'],
     ['targetStep', 'Step per round', '%', 'How far ACOS is brought down at a time. At 100% ACOS, 10% aims for 90% first, then lower, until the target. A higher number is faster but costs more sales.'],
     ['roundCut', 'Most spend cut per round', '%', 'While a campaign is above target, at most this part of its spend is cut within 7 days. The rest waits for the next round.'],
-    ['minBid', 'Minimum bid', '$', 'Bids never go below this.'], ['maxBid', 'Maximum bid', '$', 'Bids never go above this.'],
+    ['minBid', 'Minimum bid', '$', 'Bids are not cut below this. A bid that is lower already stays there, and campaigns with placement boosts may go lower.'], ['maxBid', 'Maximum bid', '$', 'Bids are not raised above this.'],
     ['maxBidUp', 'Max bid increase per cycle', '%', 'Caps each raise. Adjusts by up to 40% as the plan learns whether raises pay off.'], ['maxBidDown', 'Max bid decrease per cycle', '%', 'Caps each cut. Gets smaller when the plan learns that cuts cost sales, never larger.'],
     ['waitDays', 'Wait after a change', 'days', 'A changed bid is left alone until it has 10 clicks, at most this long.'], ['settleDays', 'Newest days left out', 'days', 'Amazon adds sales to the last days for a while, so they look worse than they are. Needs daily reports.'],
     ['negMinClicks', 'Negative: minimum clicks', '', 'Never negate a search term on fewer clicks than this.'],
     ['negConfidence', 'Negative: confidence', '%', 'How sure the data must be that a term converts below break-even (for target ACOS at its own cost per click) before it is negated. 80% ≈ spend of 1.6x one allowed sale with no order; 90% ≈ 2.3x.'],
-    ['harvestMinOrders', 'Harvest: minimum orders', '', 'Orders a search term needs before it is ticked to move into a manual Exact campaign. Terms with fewer are listed as unticked candidates.'],
+    ['harvestMinOrders', 'Harvest: minimum orders', '', 'Orders a search term needs before it moves into a manual Exact campaign. One sale is often chance.'],
     ['harvestMaxAcosMultiple', 'Harvest: max ACOS', 'x target', 'Only harvest terms with ACOS at or below this multiple of target.'],
     ['harvestBudget', 'New campaign daily budget', '$', 'Budget for each new campaign. Test campaigns can start lower.'],
     ['lowImpressions', 'Low-visibility threshold', 'impr.', 'Targets under this many impressions per period get a small bid raise.'],
