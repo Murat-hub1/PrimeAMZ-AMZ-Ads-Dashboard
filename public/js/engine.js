@@ -66,6 +66,7 @@
   /** Amazon writes entity names as "Ad Group" in some marketplaces and "Ad group" in others (e.g. CA). */
   const canonEntity = (x) => String(x || '').trim().toLowerCase().replace(/\s+/g, ' ').replace(/(^|\s)[a-z]/g, (c) => c.toUpperCase());
   const niceDay = (d) => { const x = new Date(d + 'T00:00:00Z'); return isNaN(x) ? d : x.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }); };
+  const aboveTarget = (m, T) => m.sales > 0 && m.spend / m.sales > T + 1e-9; // has sales, at an ACOS over target T
   const cnt = (n) => (Math.abs(n - Math.round(n)) < 0.05 ? String(Math.round(n)) : n.toFixed(1));
   // Poisson probability of seeing <= k orders when lambda are expected
   const poissonCdf = (k, lambda) => { let term = Math.exp(-lambda); let sum = term; for (let i = 1; i <= k; i++) { term *= lambda / i; sum += term; } return Math.min(1, sum); };
@@ -1199,9 +1200,10 @@
         const down = isBrand ? Math.min(10, downCap) : downCap; // defend own-brand searches
         const capped = clamp(clamp(ideal, S.minBid, S.maxBid), cur * (1 - down / 100), cur * (1 + upCap / 100));
         const chg = capped / cur - 1;
-        // clicks that cost over twice the bid were paid at an older, higher bid: over target they are no reason to raise this one
-        const otherBid = chg > 0 && m.clicks >= 5 && m.cpc > setting * 2 && (!m.sales || m.acos > T1);
-        if (!otherBid && Math.abs(chg) >= 0.08 && (!ev || Math.abs(ideal / cur - 1) >= chance(m.orders + K * cvrPrior(c.name)))) {
+        // no raise while its own ACOS is above target, whatever the campaign's conversion suggests; without sales, none
+        // when the clicks cost over twice the bid either (they were paid at an older, higher bid)
+        const noRaise = chg > 0 && (aboveTarget(m, T1) || (!m.sales && m.clicks >= 5 && m.cpc > setting * 2));
+        if (!noRaise && Math.abs(chg) >= 0.08 && (!ev || Math.abs(ideal / cur - 1) >= chance(m.orders + K * cvrPrior(c.name)))) {
           nb = capped;
           const basis = `${cnt(m.clicks)} clicks, ${cnt(m.orders)} order${m.orders >= 0.95 && m.orders < 1.05 ? '' : 's'}${m.sales ? `, ${fmtP(m.acos)} ACOS` : ''}${ev ? ` (${ev.label})` : winM ? ` (${wl})` : useWin ? ' (bulk file dates: the search term report has no keyword column)' : ''}. A click is worth about ${fmt$(idealCpc)} at ${pOf(c.name)}% ACOS (order value ${fmt$(aov)} x expected conversion ${fmtP(cvr)}), you pay ${fmt$(m.cpc)}.`;
           if (chg > 0) { reason = `Under-bid: ${basis} Raise the bid to win more of this traffic.`; pr = m.orders >= 2 ? 'high' : 'medium'; impact = { type: 'growth', value: m.sales * chg }; }
@@ -1209,7 +1211,7 @@
           if (Math.abs(clamp(ideal, S.minBid, S.maxBid) / cur - 1) > Math.abs(chg) + 0.01) reason += ` Capped at ${chg > 0 ? '+' + upCap : '-' + down}% this cycle${isBrand && chg < 0 ? ' (brand keyword: cut gently to keep defending your brand)' : ''}.`;
           else if (ideal > S.maxBid * 1.01 || ideal < S.minBid * 0.99) reason += ` Limited by your ${ideal > S.maxBid ? 'maximum' : 'minimum'} bid.`;
         }
-      } else if ((ev ? !(P.bulkEnd && P.bulkEnd < addDays(P.kwEnd, -14)) : !winM && !(useWin && winCamp.has(nk(c.name)))) && t.m.impressions < S.lowImpressions && m.clicks < 3 && (c.m.acos <= T1 * 1.2 || c.m.orders === 0)) {
+      } else if ((ev ? !(P.bulkEnd && P.bulkEnd < addDays(P.kwEnd, -14)) : !winM && !(useWin && winCamp.has(nk(c.name)))) && t.m.impressions < S.lowImpressions && m.clicks < 3 && !aboveTarget(m, T1) && !aboveTarget(t.m, T1) && (c.m.acos <= T1 * 1.2 || c.m.orders === 0)) {
         nb = cur * 1.15;
         reason = `Low visibility: only ${t.m.impressions.toLocaleString()} impressions in ${(win && win.bulkDays) || days} days. A modest raise tests whether this target can get traction.`;
         pr = 'low'; impact = { type: 'growth', value: 0 };
@@ -1569,7 +1571,7 @@
         const isBrand = !!brandOf(k.keyword.replace(/\+/g, ' '));
         const down = isBrand ? Math.min(10, downCap) : downCap;
         const g = clamp(raw, 1 - down / 100, 1 + upCap / 100);
-        if (Math.abs(g - 1) >= 0.08 && (!ev || Math.abs(raw - 1) >= own.chance(m.orders + 15 * prior))) {
+        if (!(g > 1 && aboveTarget(m, tOf(k.campaignName))) && Math.abs(g - 1) >= 0.08 && (!ev || Math.abs(raw - 1) >= own.chance(m.orders + 15 * prior))) {
           f = g;
           const basis = `${cnt(m.clicks)} clicks, ${cnt(m.orders)} orders${m.sales ? `, ${fmtP(m.acos)} ACOS` : ''}${k.ntbPct ? `, ${fmtP(k.ntbPct)} new-to-brand` : ''} ${ev ? `(${ev.label})` : `over ${kd} days`}. A click is worth about ${fmt$(worth)} at ${pOf(k.campaignName)}% ACOS, you pay ${fmt$(m.cpc)}.`;
           if (g > 1) { reason = `Under-bid: ${basis}${tos} Raise the bid to win more of this traffic.`; pr = m.orders >= 2 ? 'high' : 'medium'; impact = { type: 'growth', value: m.sales * (g - 1) }; }
