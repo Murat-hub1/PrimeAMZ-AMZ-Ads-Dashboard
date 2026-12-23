@@ -177,13 +177,23 @@
   }
   // ------------------------------------------------------------ report history
   const overlaps = (r, a, b) => r.start <= b && r.end >= a;
+  /**
+   * The reports needed for a date range: those that touch it, plus every report sharing days with a summary
+   * report among them. A summary has one total, so the days other reports cover must be taken out of it
+   * first, also when those days lie outside the range.
+   */
+  function reportsFor(types, from, to) {
+    const all = S.reports.filter((r) => types.includes(r.type)); const l = all.filter((r) => overlaps(r, from, to));
+    for (let i = 0; i < l.length; i++) if (l[i].granularity !== 'daily') all.forEach((r) => { if (!l.includes(r) && overlaps(r, l[i].start, l[i].end)) l.push(r); });
+    return l;
+  }
   async function loadReports(list) {
     for (const r of list) if (!S.repCache[r.id]) S.repCache[r.id] = (await api('GET', `/api/clients/${S.client.id}/reports/${r.id}`)).rows;
     return list.map((r) => Object.assign({}, r, { rows: S.repCache[r.id] }));
   }
   // Totals for any date range from the stored daily summaries (no row download needed)
   function historyDaily(type, from, to) {
-    const metas = S.reports.filter((r) => r.type === type && overlaps(r, from, to));
+    const metas = reportsFor([type], from, to);
     const mm = (d) => ({ impressions: d.impressions, clicks: d.clicks, spend: d.spend, sales: d.sales, orders: d.orders, units: 0 });
     // summary reports stay one row so that overlapping reports can be subtracted from them (no double counting)
     const pseudo = metas.map((r) => Object.assign({}, r, { rows: r.granularity === 'summary' && r.total ? [{ date: r.start, endDate: r.end, m: mm(r.total) }] : (r.daily || []).map((d) => ({ date: d.date, endDate: d.date, m: mm(d) })) }));
@@ -281,7 +291,7 @@
     let range = [pd.start, pd.end];
     if (wStart) {
       const start = wStart; const end = wEnd; const days = n;
-      const c = E.combineReports(await loadReports(S.reports.filter((r) => r.type === 'sp' && overlaps(r, start, end))), start, end);
+      const c = E.combineReports(await loadReports(reportsFor(['sp'], start, end)), start, end);
       if (c.rows.length) {
         st = { source: 'library', rows: c.rows, startDate: start, endDate: end, currency: p.st && p.st.currency };
         win = { days, start, end, custom, coveredDays: c.coveredDays, reports: c.reports, bulkDays, used: c.used };
@@ -293,20 +303,20 @@
     // The bulk file was uploaded without a search term report: use the ones added to the history for its dates
     const inBulk = !!(p.bulk.embeddedST && p.bulk.embeddedST.length);
     if (!st && !inBulk && pd.start) {
-      const c = E.combineReports(await loadReports(S.reports.filter((r) => r.type === 'sp' && overlaps(r, pd.start, pd.end))), pd.start, pd.end);
+      const c = E.combineReports(await loadReports(reportsFor(['sp'], pd.start, pd.end)), pd.start, pd.end);
       if (c.rows.length) { st = { rows: c.rows, startDate: pd.start, endDate: pd.end, currency: CUR, coveredDays: c.coveredDays }; S.addedSt = { coveredDays: c.coveredDays, days: c.days, used: c.used }; }
     }
     if (range[0] && range[1]) {
-      const metas = S.reports.filter((r) => r.type === 'sb' && overlaps(r, range[0], range[1]));
+      const metas = reportsFor(['sb'], range[0], range[1]);
       if (metas.length) { const c = E.combineReports(await loadReports(metas), range[0], range[1]); if (c.rows.length) sb = { rows: c.rows, startDate: range[0], endDate: range[1], coveredDays: c.coveredDays, reports: c.reports }; }
     }
     let tg = null; // Targeting reports: each keyword / target's own history for these dates
     if (range[0] && range[1]) {
-      const metas = S.reports.filter((r) => r.type === 'tg' && overlaps(r, range[0], range[1]));
+      const metas = reportsFor(['tg'], range[0], range[1]);
       if (metas.length) { const c = E.combineReports(await loadReports(metas), range[0], range[1]); if (c.rows.length) tg = { rows: c.rows, startDate: range[0], endDate: range[1], coveredDays: c.coveredDays, reports: c.reports }; }
       // Sponsored Brands keywords: old SB reports and Targeting reports together, each day once
-      const sbs = S.reports.filter((r) => r.type === 'sb' && overlaps(r, range[0], range[1]));
-      if (sbs.length || metas.length) sbKw = E.combineSbKeywords(await loadReports(sbs), await loadReports(metas), range[0], range[1]);
+      const kws = await loadReports(reportsFor(['sb', 'tg'], range[0], range[1]));
+      if (kws.length) sbKw = E.combineSbKeywords(kws.filter((r) => r.type === 'sb'), kws.filter((r) => r.type === 'tg'), range[0], range[1]);
     }
     S.sbMeta = sb ? { coveredDays: sb.coveredDays, reports: sb.reports, days: E.daysBetween(range[0], range[1]) } : null;
     if (!viewOnly || !S.plan) { S.plan = null; S.plan = await buildPlan(settings); viewOnly = false; }
@@ -569,7 +579,42 @@
     return `<div class="card"><div class="card-h"><h3>Key insights</h3>${more >= 2 ? `<span class="sub">${list.length}</span>` : ''}</div><div class="card-b"><div class="insights">${(all ? list : list.slice(0, INSIGHTS_SHOWN)).map(insightHtml).join('')}</div>${more >= 2 ? `<button class="btn sm" style="width:100%;justify-content:center;margin-top:12px" data-act="more-insights" aria-expanded="${all}">${all ? 'Show less' : `View ${more} more`}</button>` : ''}</div></div>`;
   }
   /** AI text: safe HTML with the bold words, headings and bullets the models write as markdown. */
-  const aiHtml = (t) => esc(t).replace(/^#{1,6}\s+(.+)$/gm, '<b>$1</b>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/^(\s*)[-*]\s+/gm, '$1• ').replace(/\n{3,}/g, '\n\n');
+  /**
+   * A summary as spaced blocks: headings, paragraphs, bullets and numbered points (title, evidence, action).
+   * Takes the AI's markdown as well as the rule-based text; everything is escaped.
+   */
+  function aiHtml(t) {
+    const inline = (s) => esc(s).replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
+    const bare = (s) => s.replace(/\*\*/g, '').replace(/[.:]\s*$/, '');
+    const isItem = (l) => /^\s*(?:[-*•]|\*{0,2}\d{1,2}[.)]\*{0,2})\s+\S/.test(l || '');
+    const lines = String(t || '').split(/\r?\n/); const out = []; let point = null; let gap = false;
+    const para = (to, s) => s.split(/\s+(?=\*\*(?:recommended )?action\b[^*]{0,12}\*\*)/i).forEach((x) => to.push({ t: /^\*\*(?:recommended )?action\b/i.test(x) ? 'act' : 'p', s: x }));
+    lines.forEach((raw, i) => {
+      let s = raw.trim(); if (!s) { gap = true; return; }
+      if (/^([-*_])\1{2,}$/.test(s)) { point = null; gap = true; return; }
+      const indent = raw.length - raw.trimStart().length; const h = /^#{1,6}\s+/.test(s); if (h) s = s.replace(/^#{1,6}\s+/, '');
+      const num = s.match(/^(?:[-*•]\s+)?(\*\*)?(\d{1,2})[.)](\*\*)?\s+(.*)$/);
+      const inside = point && !h && (indent >= 2 || !gap); // belongs to the numbered point above it
+      gap = false;
+      if (num && !(inside && indent >= 2)) {
+        point = { t: 'pt', n: num[2], kids: [] }; out.push(point);
+        const text = (num[1] && !num[3] ? '**' : '') + num[4];
+        const m = text.match(/^\*\*([^*]+)\*\*\s*([:–—-]?)\s*(.*)$/);
+        if (h || (m && (!m[3] || m[2] || /[.:!?]\s*$/.test(m[1])))) { point.kids.push({ t: 'h', s: bare(m && !h ? m[1] : text) }); if (m && !h && m[3]) para(point.kids, m[3]); } else para(point.kids, text);
+        return;
+      }
+      const to = inside ? point.kids : out; if (!inside) point = null;
+      const li = s.match(/^[-*•]\s+(.*)$/);
+      if (li && !/^\*\*(?:recommended )?action\b/i.test(li[1])) { const last = to[to.length - 1]; if (last && last.t === 'ul') last.items.push(li[1]); else to.push({ t: 'ul', items: [li[1]] }); return; }
+      if (li) { para(to, li[1]); return; }
+      const next = lines.slice(i + 1).find((x) => x.trim());
+      if (h || /^\*\*[^*]+\*\*:?$/.test(s) || (s.length <= 48 && !/[.!?]$/.test(s) && isItem(next))) { to.push({ t: 'h', s: bare(s) }); return; }
+      para(to, s);
+    });
+    const html = (l) => l.map((b) => (b.t === 'pt' ? `<div class="ai-point"><span class="n">${b.n}</span><div>${html(b.kids)}</div></div>`
+      : b.t === 'h' ? `<h4>${esc(b.s)}</h4>` : b.t === 'ul' ? `<ul>${b.items.map((x) => `<li>${inline(x)}</li>`).join('')}</ul>` : `<p${b.t === 'act' ? ' class="act"' : ''}>${inline(b.s)}</p>`)).join('');
+    return html(out);
+  }
   const insightHtml = (i) => `<div class="insight s-${i.kind}"><div class="ic">${icon({ good: 'check', warning: 'alert', critical: 'x', info: 'info' }[i.kind])}</div><div><b>${esc(i.title)}</b><p>${esc(i.text)}</p></div></div>`;
   function savingsOf(recs) { return recs.filter((r) => r.selected && r.impact && r.impact.type === 'savings').reduce((s, r) => s + Math.max(0, r.impact.value || 0), 0); }
 
@@ -626,8 +671,8 @@
     const ai = (S.period && S.period.ai) || {};
     const has = S.me.ai; if (!isAdmin()) delete ai.internal; // the server already withholds it from clients
     return `<div class="card"><div class="card-h"><h3>${icon('sparkle').replace('<svg', '<svg width="16" height="16" style="color:var(--brand)"')} Executive summary</h3><span class="spacer"></span>${isAdmin() && has ? `<div class="seg"><button data-ai="client">Summary</button><button data-ai="internal">Strategist review</button></div>` : ''}</div>
-      <div class="card-b">${ai.client || ai.internal ? `${ai.client ? `<div class="small muted" style="margin-bottom:6px">AI summary${ai.clientModel ? ' · ' + esc(ai.clientModel) : ''}</div><div class="ai-box">${aiHtml(ai.client)}</div>` : ''}${ai.internal ? `<div class="small muted" style="margin:${ai.client ? '16px' : '0'} 0 6px">AI strategist review (internal)</div><div class="ai-box">${aiHtml(ai.internal)}</div>` : ''}` :
-        `<div class="ai-box">${esc(ruleSummary())}</div>${has ? '' : `<p class="small muted" style="margin-top:12px">${isAdmin() ? 'Add OPENAI_API_KEY in Railway to generate AI-written summaries.' : ''}</p>`}`}</div></div>`;
+      <div class="card-b">${ai.client || ai.internal ? `${ai.client ? `<div class="small muted ai-label">AI summary${ai.clientModel ? ' · ' + esc(ai.clientModel) : ''}</div><div class="ai-box">${aiHtml(ai.client)}</div>` : ''}${ai.internal ? `<div class="small muted ai-label">AI strategist review (internal)</div><div class="ai-box">${aiHtml(ai.internal)}</div>` : ''}` :
+        `<div class="ai-box">${aiHtml(ruleSummary())}</div>${has ? '' : `<p class="small muted" style="margin-top:12px">${isAdmin() ? 'Add OPENAI_API_KEY in Railway to generate AI-written summaries.' : ''}</p>`}`}</div></div>`;
   }
   function ruleSummary() {
     const r = S.result; const m = r.total; const t = r.settings.targetAcos / 100;
@@ -638,17 +683,17 @@
     lines.push(`Over ${r.period.days} days, ${money(m.spend)} in Sponsored Products spend generated ${money(m.sales)} in sales from ${int(m.orders)} orders: a ${pct(m.acos)} ACOS (${m.roas.toFixed(2)}x ROAS) against a ${r.settings.targetAcos}% target.`);
     const cb = compareBase(); if (cb) { const p = cb.m; lines.push(`Compared with the ${cb.label.replace(/^vs /, '')}, sales are ${m.sales >= p.sales ? 'up' : 'down'} ${pct(Math.abs(m.sales - p.sales) / (p.sales || 1), 0)} and ACOS moved from ${pct(p.acos)} to ${pct(m.acos)}.`); }
     if (r.sb) { const b = r.sb.total; lines.push(`Sponsored Brands added ${money(b.sales)} in sales on ${money(b.spend)} spend (${pct(b.acos)} ACOS)${r.sb.ntbPct ? `, with ${pct(r.sb.ntbPct, 0)} of orders from new-to-brand customers` : ''}.`); }
-    if (best) lines.push(`${best.name} is the strongest campaign: ${money(best.m.sales)} in sales at ${pct(best.m.acos)} ACOS.`);
+    if (best) lines.push(`Strongest campaign: ${best.name}, with ${money(best.m.sales)} in sales at ${pct(best.m.acos)} ACOS.`);
     lines.push('');
-    lines.push('This cycle we are:');
-    if (cnt('bid')) lines.push(`• Adjusting ${cnt('bid')} bids: raising them on profitable targets and lowering them where ACOS is above ${r.settings.targetAcos}%.`);
-    if (cnt('harvest')) lines.push(`• Moving ${cnt('harvest')} converting search terms into manual Exact campaigns, so we control their bids directly.`);
-    if (cnt('negative')) lines.push(`• Adding ${cnt('negative')} negative keywords to stop wasted spend and isolate the harvested terms.`);
-    if (cnt('placement')) lines.push(`• Rebalancing ${cnt('placement')} placement bid adjustments toward the placements that convert.`);
-    if (cnt('budget')) lines.push(`• Updating ${cnt('budget')} campaign budgets.`);
-    if (cnt('productAd')) lines.push(`• Pausing ${cnt('productAd')} product ads that are losing money in shared ad groups.`);
+    lines.push('This cycle:'); const n = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`;
+    if (cnt('bid')) lines.push(`• Adjusting ${n(cnt('bid'), 'bid')}: raising them on profitable targets and lowering them where ACOS is above ${r.settings.targetAcos}%.`);
+    if (cnt('harvest')) lines.push(`• Moving ${n(cnt('harvest'), 'converting search term')} into manual Exact campaigns, so we control the bids directly.`);
+    if (cnt('negative')) lines.push(`• Adding ${n(cnt('negative'), 'negative keyword')} to stop wasted spend and isolate the harvested terms.`);
+    if (cnt('placement')) lines.push(`• Rebalancing ${n(cnt('placement'), 'placement bid adjustment')} toward the placements that convert.`);
+    if (cnt('budget')) lines.push(`• Updating ${n(cnt('budget'), 'campaign budget')}.`);
+    if (cnt('productAd')) lines.push(`• Pausing ${n(cnt('productAd'), 'product ad')} losing money in shared ad groups.`);
     const sbN = cnt('sbBid') + cnt('sbPause') + cnt('sbNegative'); const sbI = r.recs.filter((x) => x.sb && x.infoOnly).length;
-    if (sbN || sbI) lines.push(`• Tuning ${sbN + sbI} Sponsored Brands keywords: bids toward the ${r.settings.targetAcos}% target and pauses where spend has no orders.`);
+    if (sbN || sbI) lines.push(`• Tuning ${n(sbN + sbI, 'Sponsored Brands keyword')}: bids toward the ${r.settings.targetAcos}% target and pauses where spend has no orders.`);
     lines.push('');
     lines.push(m.acos > t ? `Expected outcome: lower ACOS next period as wasted spend is cut, with sales held steady by the new Exact campaigns.` : `Expected outcome: more sales at a similar ACOS as budget shifts to the winning targets.`);
     return lines.join('\n');
@@ -688,15 +733,17 @@
   }
   function aiContext() {
     const r = S.result; const sm = (m) => ({ spend: +m.spend.toFixed(2), sales: +m.sales.toFixed(2), orders: +m.orders.toFixed(1), clicks: Math.round(m.clicks), impressions: Math.round(m.impressions), acos: m.sales ? +(m.acos * 100).toFixed(1) : null, cpc: +m.cpc.toFixed(2), cvr: +(m.cvr * 100).toFixed(1) });
+    const share = (x) => (x ? +(x * 100).toFixed(1) : null); // the pages show "—" for these: the report has no data on it
+    const pd = periodDates(S.period);
     return {
       brand: S.client.name, period: { start: r.period.start, end: r.period.end, days: r.period.days }, currency: CUR, targetAcosPct: r.settings.targetAcos,
       planBasis: S.plan.plan ? { resultsUpTo: S.plan.plan.spEnd || S.plan.plan.kwEnd || null, waitingForData: S.plan.plan.waiting.length, earlierChanges: [...planOutcomes().values()].reduce((a, o) => { a[o.r] = (a[o.r] || 0) + 1; return a; }, {}) } : null,
-      analysisWindow: r.window.mode === 'window' ? { start: r.window.start, end: r.window.end, custom: !!r.window.custom, days: r.window.days, coveredDays: r.window.coveredDays, reports: r.window.reports, note: 'Search-term, target and campaign metrics are from the report history for this window; placements and products are from the bulk file.' } : 'upload period',
+      analysisWindow: r.window.mode === 'window' ? { start: r.window.start, end: r.window.end, custom: !!r.window.custom, days: r.window.days, coveredDays: r.window.coveredDays, reports: r.window.reports, note: 'Search-term, target and campaign numbers are for these dates.', placementAndProductDates: { start: pd.start || null, end: pd.end || null, note: 'Placement and product numbers come from the bulk file and cover these dates instead: never compare them with the campaign totals above.' } } : 'upload period',
       totals: sm(r.total), comparedWith: compareBase() ? { label: compareBase().label, ...sm(E.derive(Object.assign(E.emptyM(), compareBase().m))) } : null, healthScore: r.health,
-      weeklyTimeline: { note: 'Rows with kind "summary" are one total for a whole summary report range (no weekly split).', sponsoredProducts: weekly('sp').slice(-16).map((w) => ({ from: w.start, to: w.end, kind: w.kind, ...sm(w.m) })), sponsoredBrands: weekly('sb').slice(-16).map((w) => ({ from: w.start, to: w.end, kind: w.kind, ...sm(w.m) })) },
-      sponsoredBrands: r.sb ? { totals: sm(r.sb.total), newToBrandOrdersPct: +(r.sb.ntbPct * 100).toFixed(1), topOfSearchImpressionSharePct: +(r.sb.tosIS * 100).toFixed(1),
-        campaigns: r.sb.campaigns.slice(0, 15).map((c) => ({ name: c.name, ...sm(c.m), ntbPct: +(c.ntbPct * 100).toFixed(1) })),
-        keywords: r.sb.keywords.slice(0, 25).map((k) => ({ keyword: k.keyword, match: k.matchType, campaign: k.campaignName, ...sm(k.m), tosPct: +(k.tosIS * 100).toFixed(1) })) } : null,
+      weeklyTimeline: { note: 'Rows with kind "week" are calendar weeks, days = days with data. Rows with kind "summary" are one total for the dates given, not split by week: they continue the timeline.', sponsoredProducts: weekly('sp').slice(-16).map((w) => ({ from: w.start, to: w.end, kind: w.kind, days: w.days, ...sm(w.m) })), sponsoredBrands: weekly('sb').slice(-16).map((w) => ({ from: w.start, to: w.end, kind: w.kind, days: w.days, ...sm(w.m) })) },
+      sponsoredBrands: r.sb ? { totals: sm(r.sb.total), newToBrandOrdersPct: share(r.sb.ntbPct), topOfSearchImpressionSharePct: share(r.sb.tosIS),
+        campaigns: r.sb.campaigns.slice(0, 15).map((c) => ({ name: c.name, ...sm(c.m), ntbPct: share(c.ntbPct) })),
+        keywords: r.sb.keywords.slice(0, 25).map((k) => ({ keyword: k.keyword, match: k.matchType, campaign: k.campaignName, ...sm(k.m), tosPct: share(k.tosIS) })) } : null,
       campaigns: r.campaigns.slice(0, 20).map((c) => ({ name: c.name, type: c.targetingType, budget: c.budget, budgetUtilPct: +(c.util * 100).toFixed(0), strategy: c.strategy, ...sm(c.m), placements: c.placements.map((p) => ({ placement: p.placement, adjPct: p.percentage, ...sm(p.m) })) })),
       products: r.products.slice().sort((a, b) => b.m.spend - a.m.spend).slice(0, 15).map((p) => ({ sku: p.sku, asin: p.asin, ...sm(p.m), aov: +p.m.aov.toFixed(2), breakEvenCpc: +p.breakEvenCpc.toFixed(2) })),
       topConvertingTerms: r.terms.filter((t) => t.m.orders).sort((a, b) => b.m.sales - a.m.sales).slice(0, 15).map((t) => ({ term: t.term, campaign: t.campaignName, ...sm(t.m) })),
@@ -1242,7 +1289,7 @@
         ${kpiTiles(r, compareBase())}
         ${r.daily.length ? `<h3>Daily sales and spend</h3><div style="display:flex;justify-content:flex-end;margin-bottom:6px">${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="chart-wrap sm"><canvas id="chRep"></canvas></div>` : ''}
         <h3>Summary</h3>
-        <div class="ai-box">${ai ? aiHtml(ai) : esc(ruleSummary())}</div>
+        <div class="ai-box">${aiHtml(ai || ruleSummary())}</div>
         <h3>Highlights</h3>
         <div class="insights">${r.insights.slice(0, 5).map(insightHtml).join('')}</div>
         ${changes.length ? `<h3>Optimisations this cycle</h3><div class="change-list">${changes.map(([k, t, d]) => `<div class="change-item"><b class="num" style="color:var(--brand)">${cnt(k)}</b><div><strong>${t}</strong>${d}</div></div>`).join('')}</div>` : ''}

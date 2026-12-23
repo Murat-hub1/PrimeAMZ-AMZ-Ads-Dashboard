@@ -312,7 +312,19 @@ table.t { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 
 .empty p { margin: 0 auto 18px; max-width: 460px; }
 .muted { color: var(--text-3); }
 .small { font-size: 12px; }
-.ai-box { white-space: pre-wrap; line-height: 1.6; font-size: 13.5px; color: var(--text); }
+.ai-box { line-height: 1.65; font-size: 13.5px; color: var(--text); }
+:where(.ai-box) :where(p, h4, ul) { margin: 0; }
+.ai-box > * + *, .ai-point > div > * + * { margin-top: 10px; }
+.ai-box > * + h4 { margin-top: 22px; }
+.ai-label { margin-bottom: 10px; } .ai-box + .ai-label { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--border-2, var(--border)); }
+.ai-box h4 { font-size: 14px; font-weight: 700; line-height: 1.45; }
+.ai-box ul { padding-left: 18px; } .ai-box li + li { margin-top: 7px; } .ai-box li::marker { color: var(--brand); }
+.ai-point { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 12px; }
+.ai-box > .ai-point + .ai-point { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--border); }
+.ai-point > .n { width: 24px; height: 24px; border-radius: 50%; background: var(--brand-soft); color: var(--brand); display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+.ai-point > div > h4 { padding-top: 2px; }
+.ai-point > div > * + p { margin-top: 6px; }
+.ai-box .ai-point p.act, .ai-box p.act { margin-top: 10px; padding: 9px 12px; border-radius: 9px; background: var(--brand-soft); }
 .ai-box.loading { color: var(--text-3); }
 .pager { display: flex; align-items: center; gap: 8px; justify-content: flex-end; padding: 12px 14px; color: var(--text-2); font-size: 12.5px; border-top: 1px solid var(--border); }
 
@@ -374,7 +386,7 @@ table.t { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 
   .app { display: block; } .content { padding: 0; max-width: none; }
   .report { border: 0; border-radius: 0; }
   .report-head { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  .card, .kpi, .change-item, .insight { break-inside: avoid; }
+  .card, .kpi, .change-item, .insight, .ai-point { break-inside: avoid; }
   * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
 
