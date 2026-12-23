@@ -41,7 +41,7 @@
 </div>
 <script>
   var e = new URLSearchParams(location.search).get('e');
-  if (e) { var el = document.getElementById('err'); el.textContent = e === 'locked' ? 'Too many attempts. Try again in 15 minutes.' : 'Incorrect username or password.'; el.classList.remove('hidden'); }
+  if (e) { var el = document.getElementById('err'); el.textContent = e === 'locked' ? 'Too many attempts. Try again in 15 minutes.' : e === 'shared' ? 'This shared login is no longer used. Ask PrimeAMZ for your own login.' : 'Incorrect username or password.'; el.classList.remove('hidden'); }
 </script>
 </body>
 </html>

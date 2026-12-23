@@ -74,6 +74,8 @@
     };
     return fn;
   }
+  /** Singular form of every word: Amazon's negative exact also blocks the singular / plural twin of a search. */
+  const singular = (t) => String(t || '').toLowerCase().replace(/[+"[\]]/g, ' ').trim().split(/\s+/).map((w) => (w.length < 4 ? w : /ies$/.test(w) ? w.slice(0, -3) + 'y' : /(ss|sh|ch|x)es$/.test(w) ? w.slice(0, -2) : /[^s]s$/.test(w) ? w.slice(0, -1) : w)).join(' ');
   const isAsin = (t) => /^b0[a-z0-9]{8}$/i.test(String(t || '').trim());
   const emptyM = () => ({ impressions: 0, clicks: 0, spend: 0, sales: 0, orders: 0, units: 0 });
   const addM = (a, b) => { a.impressions += b.impressions || 0; a.clicks += b.clicks || 0; a.spend += b.spend || 0; a.sales += b.sales || 0; a.orders += b.orders || 0; a.units += b.units || 0; return a; };
@@ -91,9 +93,12 @@
     impressions: num(o.impressions), clicks: num(o.clicks), spend: num(o.spend),
     sales: num(o.sales), orders: num(o.orders), units: num(o.units),
   });
+  /** Calendar day of a Date in the computer's own time zone. Excel dates are read as local midnight (up to a
+   *  minute early in some zones), so the UTC day would be one day early anywhere ahead of UTC. */
+  function localDay(v) { const d = new Date(v.getTime() + 300000); return isNaN(d) ? '' : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
   function toDateStr(v) {
     if (v === null || v === undefined || v === '') return '';
-    if (v instanceof Date) return v.toISOString().slice(0, 10);
+    if (v instanceof Date) return localDay(v);
     if (typeof v === 'number') { // Excel serial
       if (v > 19000000 && v < 30000000) { const s = String(v); return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`; }
       const d = new Date(Math.round((v - 25569) * 86400000)); return d.toISOString().slice(0, 10);
@@ -104,7 +109,7 @@
     m = s.match(/^(\d{4})(\d{2})(\d{2})$/); if (m) return `${m[1]}-${m[2]}-${m[3]}`;
     m = s.match(/^([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})$/); // "Dec 16, 2026"
     if (m) { const mo = 'janfebmaraprmayjunjulaugsepoctnovdec'.indexOf(m[1].toLowerCase()) / 3 + 1; if (mo >= 1) return `${m[3]}-${String(mo).padStart(2, '0')}-${m[2].padStart(2, '0')}`; }
-    const d = new Date(s); return isNaN(d) ? '' : d.toISOString().slice(0, 10);
+    return localDay(new Date(s));
   }
   const daysBetween = (a, b) => Math.round((new Date(b) - new Date(a)) / 86400000) + 1;
   function addDays(d, n) { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); }
@@ -563,6 +568,26 @@
     });
     return { rows: out, coveredDays, reports: used.length, days: daysBetween(from, to), used };
   }
+  /**
+   * Sponsored Brands keyword history for [from, to]: old SB reports (which name the keyword) and the SB rows of
+   * Targeting reports merged into one, every day counted once. The new search term report has no keyword, so it
+   * is left out here. sbReports / tgReports: loaded history reports. Returns {rows, coveredDays} or null.
+   */
+  function combineSbKeywords(sbReports, tgReports, from, to) {
+    const list = sbReports.map((r) => ({ r, rows: (r.rows || []).filter((x) => x.targeting) })).concat(tgReports.map((r) => ({ r, rows: (r.rows || []).filter((x) => x.sb && x.targeting) })))
+      .filter((x) => x.rows.length).map(({ r, rows }) => {
+        const byKey = new Map(); // one row per keyword and dates, whatever search terms it was split into
+        rows.forEach((x) => {
+          const k = `${x.date}|${x.endDate}|${rowKey(Object.assign({}, x, { term: '' }))}`;
+          if (!byKey.has(k)) byKey.set(k, Object.assign({}, x, { term: '', m: emptyM(), x: { ntbOrders: 0, ntbSales: 0, dpv: 0, tosW: 0 } }));
+          const o = byKey.get(k); addM(o.m, x.m); if (x.x) Object.keys(o.x).forEach((f) => { o.x[f] += x.x[f] || 0; });
+        });
+        return Object.assign({}, r, { rows: [...byKey.values()] });
+      });
+    if (!list.length) return null;
+    const c = combineReports(list, from, to);
+    return c.rows.length ? { rows: c.rows, coveredDays: c.coveredDays } : null;
+  }
   /** Daily totals + overall totals of a report (stored as metadata for timelines). */
   function reportSummary(rows) {
     const daily = dailySeries(rows).map((d) => ({ date: d.date, impressions: Math.round(d.impressions), clicks: r2(d.clicks), spend: r2(d.spend), sales: r2(d.sales), orders: r2(d.orders) }));
@@ -579,9 +604,10 @@
    *  st  – SP search-term data: a parsed report, or {source:'library', rows, startDate, endDate}
    *        built from the report history for a rolling window (7/14/30/60/90 days)
    *  sb  – Sponsored Brands report rows for the same dates ({rows, startDate, endDate})
+   *  sbKw – Sponsored Brands keyword history from combineSbKeywords ({rows, coveredDays})
    *  window – {days, coveredDays, reports, bulkDays} describing the window (optional)
    */
-  function analyze({ bulk, st, sb, tg, window: win, settings: userSettings = {} }) {
+  function analyze({ bulk, st, sb, sbKw: sbKwHistory, tg, window: win, settings: userSettings = {} }) {
     const S = Object.assign({}, DEFAULT_SETTINGS, userSettings);
     const T = S.targetAcos / 100;
     // files saved before entity names were normalised still say "Ad group" (CA template)
@@ -675,6 +701,14 @@
     const campNegSet = new Set(model.negatives.filter((n) => n.entity === 'Campaign Negative Keyword').map((n) => `${n.campaignId}|${n.keywordText.toLowerCase()}`));
     const isNegated = (cid, gid, text) => negSet.has(`${cid}|${gid}|${text}`) || negSet.has(`${cid}||${text}`) || campNegSet.has(`${cid}|${text}`) || negSet.has(`${cid}|${gid}|asin="${text}"`);
 
+    // What a negative would really switch off in its ad group: searches are pooled with their singular / plural
+    // twins, and keywords the ad group bids on itself are never negated (their bid is adjusted instead).
+    const twins = new Map(); // ad group | singular form -> pooled metrics
+    decisionTerms.forEach((t) => { t.sg = singular(t.term); const k = `${t.adGroupId}|${t.sg}`; if (!twins.has(k)) twins.set(k, emptyM()); addM(twins.get(k), t.m); });
+    twins.forEach(derive);
+    const ownKeywords = new Map(); // ad group -> singular forms of its live keywords
+    model.targets.forEach((t) => { if (t.kind !== 'keyword' || t.state !== 'enabled') return; if (!ownKeywords.has(t.adGroupId)) ownKeywords.set(t.adGroupId, new Set()); ownKeywords.get(t.adGroupId).add(singular(t.keywordText)); });
+
     const recs = []; let rid = 0;
     const add = (r) => { r.id = 'r' + (++rid); r.key = [r.category, r.campaignId || r.campaignName || '', r.adGroupId || '', r.target, r.field].join('|'); r.original = r.proposed; if (r.selected === undefined) r.selected = r.priority !== 'low'; r.defaultSelected = r.selected; recs.push(r); return r; };
 
@@ -703,7 +737,7 @@
         campaignName: t.campaignName, adGroupName: t.adGroupName, campaignId: t.campaignId, adGroupId: t.adGroupId,
         target: t.term, targetType: asin ? 'ASIN' : 'Exact keyword',
         current: null, proposed: bid, unit: '$', field: 'Bid',
-        action: strong ? (asin ? 'Target ASIN in new manual campaign' : 'Add as Exact keyword in new manual campaign') : 'Harvest candidate (1 order)',
+        action: strong ? (asin ? 'Target ASIN in manual campaign' : 'Add as Exact keyword in manual campaign') : 'Harvest candidate (1 order)',
         reason: strong
           ? `${cnt(t.m.orders)} orders, ${fmt$(t.m.sales)} sales at ${fmtP(t.m.acos)} ACOS${useWin ? ` in the ${wl}` : ''}. Move it into a manual Exact campaign to control its bid directly. Starting bid = order value ${fmt$(aov)} x expected conversion ${fmtP(estCvr(t.m, t.campaignName))} x ${S.targetAcos}%.`
           : `1 order (${fmt$(t.m.sales)}) at ${fmtP(t.m.acos)} ACOS from ${cnt(t.m.clicks)} click${t.m.clicks >= 1.05 ? 's' : ''}. Promising but one sale is not proof: tick to harvest now, or wait until it converts again (a longer window in the top bar shows more history).`,
@@ -711,7 +745,9 @@
         m: t.m, sourceSkus: g.ads.filter((a) => a.state === 'enabled').map((a) => ({ sku: a.sku, asin: a.asin })),
       });
       const brandHit = brandOf(t.term);
-      if (brandHit && S.harvestNegateSource) {
+      if (isHarvestCampaign(t.campaignName)) {
+        // the source already is a PrimeAMZ Exact campaign: the keyword is added there, so nothing to isolate
+      } else if (brandHit && S.harvestNegateSource) {
         // brand searches are never negated, not even to isolate them: the source campaign keeps them too
         protectedTerms.push({ term: t.term, campaignName: t.campaignName, brand: brandHit, m: t.m, isolation: true });
         h.reason += ` Brand term ("${brandHit}"): no negative is added to the source campaign, so it keeps serving this search alongside the new keyword.`;
@@ -737,17 +773,20 @@
       const need = S.negConfidence / 100;
       if (t.m.orders === 0 ? conf < need : conf < Math.max(0.95, need)) return;
       if (!t.adGroupId || isNegated(t.campaignId, t.adGroupId, t.term)) return;
+      if ((ownKeywords.get(t.adGroupId) || new Set()).has(t.sg)) return;
+      const pool = twins.get(`${t.adGroupId}|${t.sg}`); const twinOrders = pool.orders - t.m.orders;
+      if (twinOrders > 0 && (pool.orders > 1 || belowBreakEven(pool, t.campaignName) < Math.max(0.95, need))) return;
       const brand = brandOf(t.term);
       if (brand) { protectedTerms.push({ term: t.term, campaignName: t.campaignName, brand, m: t.m }); return; }
       const cpa = cpaFor(t.campaignName); const asin = isAsin(t.term);
-      const strong = t.m.orders === 0 && conf >= 0.9;
+      const strong = pool.orders === 0 && conf >= 0.9;
       add({
-        category: 'negative', priority: t.m.orders ? 'low' : strong ? 'high' : 'medium', selected: t.m.orders ? false : undefined,
+        category: 'negative', priority: pool.orders ? 'low' : strong ? 'high' : 'medium', selected: pool.orders ? false : undefined,
         campaignName: t.campaignName, adGroupName: t.adGroupName, campaignId: t.campaignId, adGroupId: t.adGroupId,
         target: t.term, targetType: asin ? 'Negative ASIN' : 'Negative Exact',
         current: null, proposed: asin ? 'Negative ASIN' : 'Negative Exact', unit: '', field: 'Match Type',
         action: asin ? 'Add negative ASIN target' : 'Add negative exact keyword',
-        reason: `${cnt(t.m.clicks)} clicks, ${fmt$(t.m.spend)} spent, ${t.m.orders ? '1 order' : 'no orders'}${useWin ? ` in the ${wl}` : ''}. At ${fmt$(t.m.cpc)} a click it needs ${fmtP(Math.min(0.95, t.m.cpc / (campAov(t.campaignName) * T)))} conversion to reach ${S.targetAcos}% ACOS; ${Math.round(conf * 100)}% likely it converts below that (spend = ${(t.m.spend / cpa).toFixed(1)}x one allowed sale, ${fmt$(cpa)}).`,
+        reason: `${cnt(t.m.clicks)} clicks, ${fmt$(t.m.spend)} spent, ${t.m.orders ? '1 order' : 'no orders'}${useWin ? ` in the ${wl}` : ''}. At ${fmt$(t.m.cpc)} a click it needs ${fmtP(Math.min(0.95, t.m.cpc / (campAov(t.campaignName) * T)))} conversion to reach ${S.targetAcos}% ACOS; ${Math.round(conf * 100)}% likely it converts below that (spend = ${(t.m.spend / cpa).toFixed(1)}x one allowed sale, ${fmt$(cpa)}).${twinOrders > 0 ? ' Its singular / plural form has an order, and this negative blocks that too.' : ''}`,
         impact: { type: 'savings', value: t.m.spend * 14 / Math.max(days, 1) },
         m: t.m, confidence: conf,
       });
@@ -764,8 +803,11 @@
         // apply per ad group where it spent
         const groups = new Map();
         decisionTerms.filter((t) => (' ' + t.term + ' ').includes(' ' + g.gram + ' ')).forEach((t) => { if (t.adGroupId) groups.set(t.adGroupId, t); });
+        const sg = ` ${singular(g.gram)} `; const holds = (x) => ` ${x} `.includes(sg);
         groups.forEach((t) => {
           if (isNegated(t.campaignId, t.adGroupId, g.gram)) return;
+          // a phrase the ad group bids on, or that sells in its singular / plural form, stays
+          if ([...(ownKeywords.get(t.adGroupId) || [])].some(holds) || decisionTerms.some((x) => x.adGroupId === t.adGroupId && x.m.orders > 0 && holds(x.sg))) return;
           add({
             category: 'ngram', priority: 'low', selected: false,
             campaignName: t.campaignName, adGroupName: t.adGroupName, campaignId: t.campaignId, adGroupId: t.adGroupId,
@@ -912,8 +954,8 @@
     const tgSB = tg && tg.rows ? tg.rows.filter((r) => r.sb) : [];
     let sbIn = sb && sb.rows && sb.rows.length ? sb : null;
     if (!sbIn && tgSB.length) sbIn = { rows: tgSB, startDate: tg.startDate, endDate: tg.endDate, fromTargeting: true };
-    const sbKw = sbIn && !sbIn.fromTargeting && !sbIn.rows.some((r) => r.targeting) && tgSB.length ? tgSB : null;
-    const sbRes = sbIn ? analyzeSB(sbIn, bulk.sb, { S, T, add, accountAov, accountCvr, brandOf, protectedTerms, kwRows: sbKw }) : null;
+    const sbKw = sbKwHistory && sbKwHistory.rows.length ? sbKwHistory.rows : sbIn && !sbIn.fromTargeting && !sbIn.rows.some((r) => r.targeting) && tgSB.length ? tgSB : null;
+    const sbRes = sbIn ? analyzeSB(sbIn, bulk.sb, { S, T, add, accountAov, accountCvr, brandOf, protectedTerms, kwRows: sbKw, kwDays: sbKwHistory ? sbKwHistory.coveredDays : 0 }) : null;
 
     // ---------------------------------------------- summaries
     const sevOrder = { high: 0, medium: 1, low: 2 };
@@ -1080,7 +1122,7 @@
       .sort((a, b) => (b.camel - a.camel) || (b.n - a.n)).slice(0, 6).map((o) => o.word);
   }
 
-  function analyzeSB(sb, sbBulk, { S, T, add, accountAov, accountCvr, brandOf, protectedTerms, kwRows }) {
+  function analyzeSB(sb, sbBulk, { S, T, add, accountAov, accountCvr, brandOf, protectedTerms, kwRows, kwDays }) {
     const rows = sb.rows; const days = sb.startDate && sb.endDate ? daysBetween(sb.startDate, sb.endDate) : S.periodDays;
     const zx = () => ({ ntbOrders: 0, ntbSales: 0, dpv: 0, tosW: 0 });
     const addX = (a, x) => { if (x) Object.keys(a).forEach((k) => { a[k] += x[k] || 0; }); return a; };
@@ -1089,7 +1131,7 @@
     const addKw = (r) => {
       const kk = `${r.campaignName}||${r.adGroupName}||${r.targeting.toLowerCase()}||${r.matchType.toLowerCase()}`;
       if (!kws.has(kk)) kws.set(kk, { campaignName: r.campaignName, adGroupName: r.adGroupName, keyword: r.targeting, matchType: r.matchType, targetId: r.targetId || '', m: emptyM(), x: zx() });
-      const k = kws.get(kk); addM(k.m, r.m); addX(k.x, r.x);
+      const k = kws.get(kk); if (!k.targetId && r.targetId) k.targetId = r.targetId; addM(k.m, r.m); addX(k.x, r.x);
     };
     if (kwRows) kwRows.forEach((r) => { if (r.targeting) addKw(r); }); // keyword stats from the Targeting report
     rows.forEach((r) => {
@@ -1130,6 +1172,7 @@
     let matched = 0; const recs = [];
     const push = (r) => { const x = add(Object.assign({ sb: true }, r)); recs.push(x); return x; };
 
+    const kd = kwDays || days; // days the keyword history really covers
     keywords.forEach((k) => {
       const m = k.m; if (!m.spend) return;
       const e = (k.targetId && kwIdx.get('#' + k.targetId)) || kwIdx.get(`${lc(k.campaignName)}||${lc(k.keyword)}||${lc(k.matchType)}`) || kwIdx.get(`${lc(k.campaignName)}||${lc(k.keyword)}||-`);
@@ -1139,7 +1182,7 @@
       let f = null; let reason = ''; let pr = 'medium'; let impact = { type: 'neutral', value: 0 }; let pause = false;
       const tos = k.tosIS ? ` Top-of-search impression share is ${fmtP(k.tosIS)}.` : '';
       if (m.orders === 0 && m.clicks >= Math.max(20, S.negMinClicks) && m.spend >= cpa * 3 && conf(m) >= 0.95) {
-        pause = true; reason = `${cnt(m.clicks)} clicks and ${fmt$(m.spend)} spent with 0 orders over ${days} days (${(m.spend / cpa).toFixed(1)}x the cost of one sale at target). 95%+ likely it converts below break-even.`; pr = 'high'; impact = { type: 'savings', value: m.spend * 14 / days };
+        pause = true; reason = `${cnt(m.clicks)} clicks and ${fmt$(m.spend)} spent with 0 orders over ${kd} days (${(m.spend / cpa).toFixed(1)}x the cost of one sale at target). 95%+ likely it converts below break-even.`; pr = 'high'; impact = { type: 'savings', value: m.spend * 14 / kd };
       } else if (m.clicks >= 5 || m.spend >= cpa * 0.5) {
         const aov = m.orders >= 2 ? m.sales / m.orders : sbAov;
         const cvr = estCvr(m); const worth = aov * cvr * T;
@@ -1149,9 +1192,9 @@
         const g = clamp(raw, 1 - down / 100, 1 + S.maxBidUp / 100);
         if (Math.abs(g - 1) >= 0.08) {
           f = g;
-          const basis = `${cnt(m.clicks)} clicks, ${cnt(m.orders)} orders${m.sales ? `, ${fmtP(m.acos)} ACOS` : ''}${k.ntbPct ? `, ${fmtP(k.ntbPct)} new-to-brand` : ''} over ${days} days. A click is worth about ${fmt$(worth)} at ${S.targetAcos}% ACOS, you pay ${fmt$(m.cpc)}.`;
+          const basis = `${cnt(m.clicks)} clicks, ${cnt(m.orders)} orders${m.sales ? `, ${fmtP(m.acos)} ACOS` : ''}${k.ntbPct ? `, ${fmtP(k.ntbPct)} new-to-brand` : ''} over ${kd} days. A click is worth about ${fmt$(worth)} at ${S.targetAcos}% ACOS, you pay ${fmt$(m.cpc)}.`;
           if (g > 1) { reason = `Under-bid: ${basis}${tos} Raise the bid to win more of this traffic.`; pr = m.orders >= 2 ? 'high' : 'medium'; impact = { type: 'growth', value: m.sales * (g - 1) }; }
-          else { reason = `Over-paying: ${basis} Lower the bid toward that value.`; pr = m.spend >= cpa * 2 ? 'high' : 'medium'; impact = { type: 'savings', value: m.spend * (1 - g) * 14 / days }; }
+          else { reason = `Over-paying: ${basis} Lower the bid toward that value.`; pr = m.spend >= cpa * 2 ? 'high' : 'medium'; impact = { type: 'savings', value: m.spend * (1 - g) * 14 / kd }; }
           if (Math.abs(raw - 1) > Math.abs(g - 1) + 0.01) reason += ` Capped at ${g > 1 ? '+' + S.maxBidUp : '-' + down}% this cycle${isBrand && g < 1 ? ' (brand keyword: cut gently to keep defending your brand)' : ''}.`;
         }
       }
@@ -1173,14 +1216,19 @@
     });
 
     // SB search terms: negatives for spend with no orders (only when a search term report was uploaded)
+    // same plural rule as Sponsored Products: never block a search whose twin sells or that the campaign bids on
+    const sellers = new Set(termList.filter((t) => t.m.orders > 0).map((t) => `${t.campaignName}|${singular(t.term)}`));
+    const sbOwn = new Set(ents.filter((e) => e.entity === 'Keyword' && e.state === 'enabled').map((e) => `${e.campaignId}|${singular(e.keywordText)}`));
+    const sbOwnNames = new Set(keywords.map((k) => `${k.campaignName}|${singular(k.keyword)}`));
     termList.forEach((t) => {
       const m = t.m; if (m.orders > 0 || m.clicks < S.negMinClicks) return;
       const cf = conf(m); if (cf < S.negConfidence / 100) return;
+      if (sellers.has(`${t.campaignName}|${singular(t.term)}`) || sbOwnNames.has(`${t.campaignName}|${singular(t.term)}`)) return;
       const brand = brandOf(t.term);
       if (brand) { protectedTerms.push({ term: t.term, campaignName: t.campaignName, brand, m, sb: true }); return; }
       // by ID first (new report), then by name
       const c = (t.campaignId && campIdx.get('#' + t.campaignId)) || campIdx.get(lc(t.campaignName)); const g = (t.adGroupId && agIdx.get('#' + t.adGroupId)) || agIdx.get(`${lc(t.campaignName)}||${lc(t.adGroupName)}`);
-      if (c && negSet.has(`${c.campaignId}|${t.term}`)) return;
+      if (c && (negSet.has(`${c.campaignId}|${t.term}`) || sbOwn.has(`${c.campaignId}|${singular(t.term)}`))) return;
       const base = { category: 'sbNegative', priority: cf >= 0.9 ? 'high' : 'medium', campaignName: t.campaignName, adGroupName: t.adGroupName, target: t.term, targetType: 'SB negative exact', m,
         reason: `${cnt(m.clicks)} clicks and ${fmt$(m.spend)} spent with no orders in Sponsored Brands; ${Math.round(cf * 100)}% likely it converts below break-even for ${S.targetAcos}% ACOS.`, impact: { type: 'savings', value: m.spend * 14 / days } };
       if (c) push(Object.assign(base, { campaignId: c.campaignId, adGroupId: g ? g.adGroupId : '', sbSheet: c.sheet, current: null, proposed: 'Negative Exact', unit: '', field: 'Match Type', action: 'Add SB negative exact keyword' }));
@@ -1226,6 +1274,22 @@
   const STANDARD_HEADERS = ['Product', 'Entity', 'Operation', 'Campaign ID', 'Ad Group ID', 'Portfolio ID', 'Ad ID', 'Keyword ID', 'Product Targeting ID', 'Campaign Name', 'Ad Group Name', 'Campaign Name (Informational only)', 'Ad Group Name (Informational only)', 'Portfolio Name (Informational only)', 'Start Date', 'End Date', 'Targeting Type', 'State', 'Campaign State (Informational only)', 'Ad Group State (Informational only)', 'Daily Budget', 'SKU', 'ASIN (Informational only)', 'Eligibility Status (Informational only)', 'Reason for Ineligibility (Informational only)', 'Ad Group Default Bid', 'Ad Group Default Bid (Informational only)', 'Bid', 'Keyword Text', 'Native Language Keyword', 'Native Language Locale', 'Match Type', 'Bidding Strategy', 'Placement', 'Percentage', 'Product Targeting Expression', 'Resolved Product Targeting Expression (Informational only)', 'Audience ID', 'Shopper Cohort Percentage', 'Shopper Cohort Type', 'Segment Name (Informational only)', 'Sites', 'Off-Amazon ad serving', 'Video Asset ID', 'Video Headline', 'Video Description', 'Video Optimized Text', 'Impressions', 'Clicks', 'Click-through Rate', 'Spend', 'Sales', 'Orders', 'Units', 'Conversion Rate', 'ACOS', 'CPC', 'ROAS'];
   const METRIC_COLS = /^(impressions|clicks|click-through rate|spend|sales|orders|units|conversion rate|acos|cpc|roas)$/i;
 
+  const HARVEST_SUFFIX = 'Exact | PAMZ';
+  const isHarvestCampaign = (name) => /\| exact \| pamz( \d+)?$/i.test(String(name || '').trim());
+  /**
+   * Where a source campaign's harvests go. Campaign names must be unique in Amazon, so a live campaign from an
+   * earlier harvest is used again; if the name belongs to a paused or archived one, the new one gets a number.
+   */
+  function harvestHome(model, sourceName, suffix) {
+    const base = isHarvestCampaign(sourceName) ? sourceName : `${sourceName} | ${suffix}`.slice(0, 128);
+    const byN = new Map(); model.campaigns.forEach((c) => { const k = nk(c.name); if (!byN.has(k) || c.state === 'enabled') byN.set(k, c); });
+    for (let i = 1; ; i++) {
+      const name = i === 1 ? base : `${base.slice(0, 124)} ${i}`; const c = byN.get(nk(name));
+      if (!c) return { name, campaign: null };
+      if (c.state === 'enabled') return { name, campaign: c };
+    }
+  }
+
   /**
    * Build bulk rows (array of objects keyed by header) from selected recommendations.
    * opts: {date: 'YYYYMMDD', namingSuffix}
@@ -1258,26 +1322,42 @@
     };
     const ent = (name) => pick('SponsoredProductsEntityNames', name, name);
     const placementValue = (v) => pick('SponsoredProductsUpdateBiddingAdjustmentPlacements', String(v).replace(/^placement\s*/i, 'placement '), v);
-    const suffix = opts.namingSuffix || 'Exact | PAMZ';
+    const suffix = opts.namingSuffix || HARVEST_SUFFIX;
 
-    // Harvest → new campaigns, one per source ad group
+    // Harvest → one manual campaign per source campaign, one ad group per source ad group. An ad group can
+    // hold keywords or product targets, not both, so harvested ASINs get their own ad group.
     const harvest = selectedRecs.filter((r) => r.category === 'harvest');
     const groups = new Map();
-    harvest.forEach((r) => { if (!groups.has(r.adGroupId)) groups.set(r.adGroupId, []); groups.get(r.adGroupId).push(r); });
-    let n = 0;
-    groups.forEach((list, gid) => {
-      n++;
-      const src = list[0];
-      const cid = `PAMZ-C${n}-${today}`; const agid = `PAMZ-AG${n}-${today}`;
-      const cname = `${src.campaignName} | ${suffix}`.slice(0, 128);
-      const c = blank(); Object.assign(c, { Entity: ent('Campaign'), Operation: V.create, 'Campaign ID': cid, 'Campaign Name': cname, 'Start Date': today, 'Targeting Type': V.manual, State: 'enabled', 'Daily Budget': S.harvestBudget, 'Bidding Strategy': V.downOnly }); rows.push(c);
-      const avgBid = r2(list.reduce((s, r) => s + num(r.proposed), 0) / list.length);
-      const g = blank(); Object.assign(g, { Entity: ent('Ad Group'), Operation: V.create, 'Campaign ID': cid, 'Ad Group ID': agid, 'Ad Group Name': `${src.adGroupName} | Exact`.slice(0, 255), State: 'enabled', 'Ad Group Default Bid': avgBid }); rows.push(g);
-      (src.sourceSkus || []).forEach((s) => { const a = blank(); Object.assign(a, { Entity: ent('Product Ad'), Operation: V.create, 'Campaign ID': cid, 'Ad Group ID': agid, State: 'enabled', SKU: s.sku }); if (!s.sku && has('ASIN')) a.ASIN = s.asin; rows.push(a); });
+    harvest.forEach((r) => { const k = `${r.adGroupId}|${isAsin(r.target) ? 'asin' : 'kw'}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); });
+    const homes = new Map(); let nC = 0; let nG = 0; const written = new Set();
+    groups.forEach((list) => {
+      const src = list[0]; const asin = isAsin(src.target); const hk = nk(src.campaignName);
+      if (!homes.has(hk)) {
+        const h = harvestHome(result._model, src.campaignName, suffix); homes.set(hk, h);
+        if (h.campaign) h.id = h.campaign.id;
+        else {
+          h.id = `PAMZ-C${++nC}-${today}`;
+          const c = blank(); Object.assign(c, { Entity: ent('Campaign'), Operation: V.create, 'Campaign ID': h.id, 'Campaign Name': h.name, 'Start Date': today, 'Targeting Type': V.manual, State: 'enabled', 'Daily Budget': S.harvestBudget, 'Bidding Strategy': V.downOnly }); rows.push(c);
+        }
+      }
+      const home = homes.get(hk);
+      const agName = isHarvestCampaign(src.campaignName) ? src.adGroupName : `${src.adGroupName} | ${asin ? 'ASIN' : 'Exact'}`.slice(0, 255);
+      const holds = (g) => result._model.targets.filter((t) => t.adGroupId === g.id && t.state !== 'archived');
+      const fits = (g) => g.state === 'enabled' && holds(g).every((t) => (t.kind === 'keyword') !== asin);
+      const old = home.campaign ? home.campaign.adGroups.find((g) => nk(g.name) === nk(agName) && fits(g)) : null;
+      let agid = old ? old.id : '';
+      if (!old) {
+        agid = `PAMZ-AG${++nG}-${today}`;
+        const taken = home.campaign && home.campaign.adGroups.some((g) => nk(g.name) === nk(agName));
+        const avgBid = r2(list.reduce((x, r) => x + num(r.proposed), 0) / list.length);
+        const g = blank(); Object.assign(g, { Entity: ent('Ad Group'), Operation: V.create, 'Campaign ID': home.id, 'Ad Group ID': agid, 'Ad Group Name': taken ? `${agName.slice(0, 240)} ${today}` : agName, State: 'enabled', 'Ad Group Default Bid': avgBid }); rows.push(g);
+      }
+      if (!old || !old.ads.some((a) => a.state === 'enabled')) (src.sourceSkus || []).forEach((x) => { const a = blank(); Object.assign(a, { Entity: ent('Product Ad'), Operation: V.create, 'Campaign ID': home.id, 'Ad Group ID': agid, State: 'enabled', SKU: x.sku }); if (!x.sku && has('ASIN')) a.ASIN = x.asin; rows.push(a); });
       list.forEach((r) => {
+        const wk = `${agid}|${nk(r.target)}`; if (written.has(wk)) return; written.add(wk);
         const k = blank();
-        if (isAsin(r.target)) Object.assign(k, { Entity: ent('Product Targeting'), Operation: V.create, 'Campaign ID': cid, 'Ad Group ID': agid, State: 'enabled', Bid: num(r.proposed), 'Product Targeting Expression': `asin="${r.target.toUpperCase()}"` });
-        else Object.assign(k, { Entity: ent('Keyword'), Operation: V.create, 'Campaign ID': cid, 'Ad Group ID': agid, State: 'enabled', Bid: num(r.proposed), 'Keyword Text': r.target, 'Match Type': V.exact });
+        if (asin) Object.assign(k, { Entity: ent('Product Targeting'), Operation: V.create, 'Campaign ID': home.id, 'Ad Group ID': agid, State: 'enabled', Bid: num(r.proposed), 'Product Targeting Expression': `asin="${r.target.toUpperCase()}"` });
+        else Object.assign(k, { Entity: ent('Keyword'), Operation: V.create, 'Campaign ID': home.id, 'Ad Group ID': agid, State: 'enabled', Bid: num(r.proposed), 'Keyword Text': r.target, 'Match Type': V.exact });
         rows.push(k);
       });
     });
@@ -1365,5 +1445,5 @@
     return wb;
   }
 
-  return { DEFAULT_SETTINGS, parseWorkbook, analyze, buildBulkRows, bulkWorkbook, combineReports, granularityOf, reportSummary, checkBulkFile, dailySeries, ngrams, derive, emptyM, addM, isAsin, fmt$, fmtP, toDateStr, addDays, daysBetween };
+  return { DEFAULT_SETTINGS, parseWorkbook, analyze, buildBulkRows, bulkWorkbook, combineReports, combineSbKeywords, granularityOf, reportSummary, checkBulkFile, dailySeries, ngrams, derive, emptyM, addM, isAsin, fmt$, fmtP, toDateStr, addDays, daysBetween };
 });

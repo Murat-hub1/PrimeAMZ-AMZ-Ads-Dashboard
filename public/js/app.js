@@ -128,6 +128,7 @@
     $('#clientSel').innerHTML = S.clients.length ? S.clients.map((c) => `<option value="${c.id}" ${S.client && c.id === S.client.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('') : '<option value="">No clients yet</option>';
   }
   async function selectClient(id) {
+    await flushDecisions();
     S.client = S.clients.find((c) => c.id === id) || null;
     S.periods = []; S.period = null; S.result = null; S.prev = null; S.prevWin = null; S.reports = []; S.repCache = {};
     if (!S.client || S.upload.clientId !== S.client.id) S.upload = { mode: 'full', staged: [], clientId: S.client && S.client.id };
@@ -152,6 +153,7 @@
     w.disabled = !S.periods.length;
   }
   async function selectPeriod(id) {
+    await flushDecisions();
     S.period = await api('GET', `/api/clients/${S.client.id}/periods/${id}`);
     const idx = S.periods.findIndex((p) => p.id === id);
     S.prev = S.periods[idx + 1] || null;
@@ -218,12 +220,13 @@
     return o;
   }
   async function analyzeCurrent() {
+    await flushDecisions();
     if (!S.period) { S.result = null; return; }
     const settings = Object.assign({}, E.DEFAULT_SETTINGS, rulesV2(S.client.settings || {}));
     const p = S.period; const days = S.winDays; const end = anchorEnd();
     let wStart = ''; let wEnd = ''; let n = 0; const custom = days === -1 && !!S.winRange;
     if (custom) { wStart = S.winRange.start; wEnd = S.winRange.end; n = E.daysBetween(wStart, wEnd); } else if (days > 0 && end) { wEnd = end; wStart = E.addDays(end, -(days - 1)); n = days; }
-    let st = p.st || null; let sb = null; let win = null; S.prevWin = null; S.winNote = '';
+    let st = p.st || null; let sb = null; let sbKw = null; let win = null; S.prevWin = null; S.winNote = '';
     const bulkDays = p.start && p.end ? E.daysBetween(p.start, p.end) : (p.st && p.st.startDate ? E.daysBetween(p.st.startDate, p.st.endDate) : 14);
     let range = [(p.st && p.st.startDate) || p.start, (p.st && p.st.endDate) || p.end];
     if (wStart) {
@@ -245,11 +248,14 @@
     if (range[0] && range[1]) {
       const metas = S.reports.filter((r) => r.type === 'tg' && overlaps(r, range[0], range[1]));
       if (metas.length) { const c = E.combineReports(await loadReports(metas), range[0], range[1]); if (c.rows.length) tg = { rows: c.rows, startDate: range[0], endDate: range[1], coveredDays: c.coveredDays, reports: c.reports }; }
+      // Sponsored Brands keywords: old SB reports and Targeting reports together, each day once
+      const sbs = S.reports.filter((r) => r.type === 'sb' && overlaps(r, range[0], range[1]));
+      if (sbs.length || metas.length) sbKw = E.combineSbKeywords(await loadReports(sbs), await loadReports(metas), range[0], range[1]);
     }
     S.sbMeta = sb ? { coveredDays: sb.coveredDays, reports: sb.reports, days: E.daysBetween(range[0], range[1]) } : null;
     CUR = (p.st && p.st.currency) || (S.reports[0] && S.reports[0].currency) || S.client.currency || 'USD';
     try { nf({ style: 'currency', currency: CUR }); } catch { CUR = 'USD'; }
-    S.result = E.analyze({ bulk: p.bulk, st, sb, tg, window: win, settings });
+    S.result = E.analyze({ bulk: p.bulk, st, sb, sbKw, tg, window: win, settings });
     const dec = S.period.decisions || {};
     S.result.recs.forEach((r) => { const d = dec[r.key]; if (d) { if (d.s !== undefined) r.selected = d.s; if (d.v !== undefined && d.v !== null) r.proposed = d.v; } });
     syncLinked();
@@ -304,17 +310,24 @@
   function saveDecisions() {
     if (!isAdmin() || !S.period) return;
     clearTimeout(saveT);
-    saveT = setTimeout(async () => {
-      const dec = {};
-      S.result.recs.forEach((r) => {
-        if (r.done) { const old = (S.period.decisions || {})[r.key]; if (old) dec[r.key] = old; return; }
-        const o = {}; if (r.selected !== r.defaultSelected) o.s = r.selected; if (r.proposed !== r.original) o.v = r.proposed;
-        if (Object.keys(o).length) dec[r.key] = o;
-      });
-      S.period.decisions = dec;
-      try { await api('PATCH', `/api/clients/${S.client.id}/periods/${S.period.id}`, { decisions: dec }); } catch (e) { toast('Could not save selections: ' + e.message, true); }
-    }, 700);
+    saveT = setTimeout(flushDecisions, 700);
   }
+  /** Save ticks and edited values that are still waiting, before anything else is shown, downloaded or closed. */
+  async function flushDecisions(closing) {
+    if (!saveT || !S.period || !S.result) return;
+    clearTimeout(saveT); saveT = null;
+    const dec = {};
+    S.result.recs.forEach((r) => {
+      if (r.done) { const old = (S.period.decisions || {})[r.key]; if (old) dec[r.key] = old; return; }
+      const o = {}; if (r.selected !== r.defaultSelected) o.s = r.selected; if (r.proposed !== r.original) o.v = r.proposed;
+      if (Object.keys(o).length) dec[r.key] = o;
+    });
+    S.period.decisions = dec;
+    const url = `/api/clients/${S.client.id}/periods/${S.period.id}`;
+    if (closing === true) { fetch(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decisions: dec }), keepalive: true }).catch(() => {}); return; }
+    try { await api('PATCH', url, { decisions: dec }); } catch (e) { toast('Could not save selections: ' + e.message, true); }
+  }
+  window.addEventListener('pagehide', () => { flushDecisions(true); });
 
   // ------------------------------------------------------------ chrome
   function renderNav() {
@@ -480,7 +493,7 @@
   }
   function aiCard() {
     const ai = (S.period && S.period.ai) || {};
-    const has = S.me.ai;
+    const has = S.me.ai; if (!isAdmin()) delete ai.internal; // the server already withholds it from clients
     return `<div class="card"><div class="card-h"><h3>${icon('sparkle').replace('<svg', '<svg width="16" height="16" style="color:var(--brand)"')} Executive summary</h3><span class="spacer"></span>${isAdmin() && has ? `<div class="seg"><button data-ai="client">Client summary</button><button data-ai="internal">Strategist review</button></div>` : ''}</div>
       <div class="card-b">${ai.client || ai.internal ? `${ai.client ? `<div class="small muted" style="margin-bottom:6px">AI client summary${ai.clientModel ? ' · ' + esc(ai.clientModel) : ''}</div><div class="ai-box">${esc(ai.client)}</div>` : ''}${ai.internal ? `<div class="small muted" style="margin:${ai.client ? '16px' : '0'} 0 6px">AI strategist review (internal)</div><div class="ai-box">${esc(ai.internal)}</div>` : ''}` :
         `<div class="ai-box">${esc(ruleSummary())}</div>${has ? '' : `<p class="small muted" style="margin-top:12px">${isAdmin() ? 'Add OPENAI_API_KEY in Railway to generate AI-written summaries.' : ''}</p>`}`}</div></div>`;
@@ -498,7 +511,7 @@
     lines.push('');
     lines.push('This cycle we are:');
     if (cnt('bid')) lines.push(`• Adjusting ${cnt('bid')} bids: raising them on profitable targets and lowering them where ACOS is above ${r.settings.targetAcos}%.`);
-    if (cnt('harvest')) lines.push(`• Moving ${cnt('harvest')} converting search terms into new manual Exact campaigns, so we control their bids directly.`);
+    if (cnt('harvest')) lines.push(`• Moving ${cnt('harvest')} converting search terms into manual Exact campaigns, so we control their bids directly.`);
     if (cnt('negative')) lines.push(`• Adding ${cnt('negative')} negative keywords to stop wasted spend and isolate the harvested terms.`);
     if (cnt('placement')) lines.push(`• Rebalancing ${cnt('placement')} placement bid adjustments toward the placements that convert.`);
     if (cnt('budget')) lines.push(`• Updating ${cnt('budget')} campaign budgets.`);
@@ -619,7 +632,7 @@
       <button class="btn" data-act="export-plan">${icon('file')} Export plan (.xlsx)</button>
       ${admin ? `<button class="btn" data-act="preview">${icon('eye')} Preview bulk rows</button><button class="btn primary" data-act="download">${icon('download')} Download bulk file</button>` : ''}
     </div>
-    <p class="small muted" style="margin-top:14px">Harvested keywords go into one new manual campaign per source ad group (budget ${money(r.settings.harvestBudget, 0)}/day, "Dynamic bids - down only"), advertising the same SKUs. Review the edited values before uploading in Amazon Ads → Bulk operations.</p>`;
+    <p class="small muted" style="margin-top:14px">Harvested keywords go into one manual Exact campaign per source campaign, with an ad group for each source ad group. A campaign from an earlier harvest is used again; new ones get (budget ${money(r.settings.harvestBudget, 0)}/day, "Dynamic bids - down only"), and the same SKUs. Review the edited values before uploading in Amazon Ads → Bulk operations.</p>`;
   }
   /** When the plan is empty, say why: the usual causes are paused campaigns or reports that don't match the bulk file. */
   function emptyPlanWhy() {
@@ -729,6 +742,7 @@
     // remember what went into this file, so it can be marked done once Amazon has processed it
     const pending = { id: 'b' + Date.now().toString(36), at: new Date().toISOString(), file: name, rows: out.total, items: sel.map((r) => ({ k: r.key, v: r.proposed })) };
     S.period.pending = pending; if (S.view === 'actions') rerenderView();
+    await flushDecisions();
     try { await api('PATCH', `/api/clients/${S.client.id}/periods/${S.period.id}`, { pending }); } catch { /* non-critical */ }
     try { await api('PATCH', `/api/clients/${S.client.id}/periods/${S.period.id}`, { applied: { at: new Date().toISOString(), rows: out.total, changes: sel.length, window: S.result.window.mode === 'window' ? S.result.window.days : 0 } }); } catch { /* non-critical */ }
   }
@@ -1292,6 +1306,7 @@
         <div class="field"><label>Client name</label><input class="input" id="setName" value="${esc(S.client.name)}"></div>
         <div class="field"><label>Brand terms (never negated)</label><input class="input" id="setBrand" value="${esc(s.brandTerms)}" placeholder="flowshot, pickleball flow"><small>Comma-separated. Searches containing these, joined or split ("flow shot") or misspelled by a letter, are never negated, and brand keyword bids are cut by at most 10% per cycle.</small></div>
       </div></div></div>
+      ${clientLoginCard()}
       <div class="card mt"><div class="card-h"><h3>Optimisation rules</h3><span class="sub">Saved per client · applied to every period</span><span class="spacer"></span><button class="btn sm ghost" id="setDefaults">Reset to defaults</button></div><div class="card-b"><div class="form-grid">
         ${SETTING_FIELDS.map(([k, l, unit, help]) => `<div class="field"><label for="set_${k}">${l}</label><div class="with-unit"><input class="input num" type="number" step="any" min="0" id="set_${k}" value="${s[k]}">${unit ? `<span>${unit}</span>` : ''}</div><small>${help}</small></div>`).join('')}
       </div><div style="margin-top:18px;display:flex;gap:10px"><button class="btn primary" id="setSave">Save & re-analyze</button></div></div></div>
@@ -1300,8 +1315,25 @@
         { k: 'u', label: 'Uploaded', f: (p) => new Date(p.uploadedAt).toLocaleString() }, { k: 'x', label: '', f: (p) => `<button class="btn sm danger" data-del-period="${p.id}">${icon('trash')} Delete</button>` }], S.periods, { empty: 'No uploads yet' })}</div></div>
       <div class="card mt" style="border-color:var(--crit-soft)"><div class="card-h"><h3>Danger zone</h3></div><div class="card-b"><button class="btn danger" id="delClient">${icon('trash')} Delete client and all its data</button></div></div>`;
   }
+  /** Each client has its own read-only login that opens only this account. */
+  function clientLoginCard() {
+    const l = S.client.login;
+    return `<div class="card mt"><div class="card-h"><h3>Client login</h3><span class="sub">${l ? `Active: ${esc(l.username)} · password set ${new Date(l.updatedAt).toLocaleDateString()}` : 'Not set up'}</span></div><div class="card-b">
+      <p class="small muted" style="margin:0 0 12px">A read-only login that opens only ${esc(S.client.name)}. Other clients, the internal AI review, uploads, settings and bulk downloads stay hidden.</p>
+      <div class="form-grid"><div class="field"><label for="clUser">Username</label><input class="input" id="clUser" autocomplete="off" value="${esc(l ? l.username : '')}" placeholder="e.g. ${esc(fileSafe(S.client.name).toLowerCase())}"></div>
+        <div class="field"><label for="clPass">${l ? 'New password' : 'Password'}</label><input class="input" id="clPass" type="text" autocomplete="off" spellcheck="false" placeholder="at least 8 characters"><small>Send it to the client yourself: it cannot be shown again. ${l ? 'Changing it signs the client out.' : ''}</small></div></div>
+      <div style="margin-top:14px;display:flex;gap:10px"><button class="btn primary" id="clSave">${l ? 'Change login' : 'Create login'}</button>${l ? '<button class="btn danger" id="clRemove">Remove login</button>' : ''}</div></div></div>`;
+  }
   function pSettings() {
     if (!S.client) return;
+    const setLogin = (c) => { delete S.client.login; Object.assign(S.client, c); rerenderView(); };
+    $('#clSave').addEventListener('click', async () => {
+      try { setLogin(await api('PUT', `/api/clients/${S.client.id}/login`, { username: $('#clUser').value, password: $('#clPass').value })); toast(`Client login "${S.client.login.username}" saved. It opens only ${S.client.name}.`); } catch (e) { toast(e.message, true); }
+    });
+    if ($('#clRemove')) $('#clRemove').addEventListener('click', async () => {
+      if (!confirm(`Remove the client login for ${S.client.name}? The client is signed out right away.`)) return;
+      try { setLogin(await api('DELETE', `/api/clients/${S.client.id}/login`)); toast('Client login removed'); } catch (e) { toast(e.message, true); }
+    });
     $('#setSave').addEventListener('click', async () => {
       const s = Object.assign({}, S.client.settings || {});
       SETTING_FIELDS.forEach(([k]) => { const v = parseFloat($('#set_' + k).value); if (isFinite(v)) s[k] = v; });

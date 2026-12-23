@@ -13,10 +13,10 @@ const ENGINE = require('./public/js/engine.js');
 const PORT = process.env.PORT || 3000;
 const APP_USERNAME = (process.env.APP_USERNAME || 'primeamz').toLowerCase();
 const APP_PASSWORD = process.env.APP_PASSWORD || '';
-const CLIENT_USERNAME = (process.env.CLIENT_USERNAME || 'client').toLowerCase();
-const CLIENT_PASSWORD = process.env.CLIENT_PASSWORD || '';
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.createHash('sha256').update('pamz:' + APP_PASSWORD).digest('hex');
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+// the old shared client login opened every client account: it is only recognised to explain why it stopped working
+const OLD_SHARED_USER = (process.env.CLIENT_USERNAME || 'client').toLowerCase();
+const OLD_SHARED_PASSWORD = process.env.CLIENT_PASSWORD || '';
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY || '';
 const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-4o-mini';
 const SESSION_DAYS = 14;
@@ -25,6 +25,20 @@ if (!APP_PASSWORD) {
   console.error('\n  APP_PASSWORD is not set. Set it in Railway → Variables (or your shell) before starting.\n');
   process.exit(1);
 }
+
+/**
+ * Key that signs login cookies. Never derived from a password: anyone holding a cookie could then guess the
+ * password offline. Without SESSION_SECRET a random key is created once and kept in the data folder.
+ */
+function sessionSecret() {
+  if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
+  const file = path.join(DATA_DIR, '.session-secret');
+  try { const k = fs.readFileSync(file, 'utf8').trim(); if (k.length >= 32) return k; } catch { /* first start */ }
+  const k = crypto.randomBytes(48).toString('hex');
+  try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(file, k, { mode: 0o600 }); } catch (e) { console.error('Could not store the session key, logins end at the next restart:', e.message); }
+  return k;
+}
+const SESSION_SECRET = sessionSecret();
 
 const app = express();
 app.set('trust proxy', 1);
@@ -49,6 +63,11 @@ const verify = (token) => {
   if (mac.length !== expect.length || !crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(expect))) return null;
   try { const p = JSON.parse(Buffer.from(body, 'base64url').toString()); return p.exp > Date.now() ? p : null; } catch { return null; }
 };
+// ties a session to the current password: changing it signs those sessions out
+const passwordMark = (x) => crypto.createHmac('sha256', SESSION_SECRET).update('pw:' + x).digest('base64url').slice(0, 22);
+const scrypt = require('util').promisify(crypto.scrypt);
+async function hashPassword(pw) { const salt = crypto.randomBytes(16).toString('hex'); return `${salt}:${(await scrypt(pw, salt, 32)).toString('hex')}`; }
+async function checkPassword(pw, stored) { const [salt, h] = String(stored).split(':'); if (!salt || !h) return false; return crypto.timingSafeEqual(await scrypt(pw, salt, 32), Buffer.from(h, 'hex')); }
 const cookies = (req) => Object.fromEntries((req.headers.cookie || '').split(';').map((c) => c.trim().split('=')).filter((x) => x[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
 const safeEq = (a, b) => { const x = crypto.createHash('sha256').update(String(a)).digest(); const y = crypto.createHash('sha256').update(String(b)).digest(); return crypto.timingSafeEqual(x, y); };
 
@@ -67,20 +86,24 @@ function recordFail(ip) {
 
 app.use(express.urlencoded({ extended: false, limit: '10kb' }));
 
-app.post('/login', (req, res) => {
+app.post('/login', (req, res, next) => login(req, res).catch(next));
+async function login(req, res) {
   const ip = req.ip;
   if (rateLimited(ip)) return res.redirect('/login?e=locked');
   const u = String(req.body.username || '').trim().toLowerCase();
   const p = String(req.body.password || '');
-  let role = null;
-  if (u === APP_USERNAME && safeEq(p, APP_PASSWORD)) role = 'admin';
-  else if (CLIENT_PASSWORD && u === CLIENT_USERNAME && safeEq(p, CLIENT_PASSWORD)) role = 'viewer';
-  if (!role) { recordFail(ip); return res.redirect('/login?e=1'); }
+  let who = null;
+  if (u === APP_USERNAME) { if (safeEq(p, APP_PASSWORD)) who = { role: 'admin', k: passwordMark(APP_PASSWORD) }; } else {
+    const c = (await readClients()).find((x) => x.login && x.login.username === u);
+    if (c && await checkPassword(p, c.login.hash)) who = { role: 'viewer', cid: c.id, k: passwordMark(c.login.hash) };
+    else if (!c && OLD_SHARED_PASSWORD && u === OLD_SHARED_USER && safeEq(p, OLD_SHARED_PASSWORD)) return res.redirect('/login?e=shared');
+  }
+  if (!who) { recordFail(ip); return res.redirect('/login?e=1'); }
   attempts.delete(ip);
-  const token = sign({ u, role, exp: Date.now() + SESSION_DAYS * 86400000 });
+  const token = sign({ u, ...who, exp: Date.now() + SESSION_DAYS * 86400000 });
   res.setHeader('Set-Cookie', `pamz_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}${req.secure ? '; Secure' : ''}`);
   res.redirect('/');
-});
+}
 app.get('/logout', (req, res) => {
   res.setHeader('Set-Cookie', 'pamz_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
   res.redirect('/login');
@@ -92,15 +115,26 @@ app.use('/css', express.static(path.join(__dirname, 'public', 'css')));
 app.use('/img', express.static(path.join(__dirname, 'public', 'img')));
 app.use('/fonts', express.static(path.join(__dirname, 'public', 'fonts'), { maxAge: '30d' }));
 
+/** The session's user, or null when it is unsigned, expired, or its password was changed or removed since. */
+async function sessionUser(req) {
+  const s = verify(cookies(req).pamz_session); if (!s) return null;
+  if (s.role === 'admin') return s.k === passwordMark(APP_PASSWORD) ? s : null;
+  if (s.role !== 'viewer' || !s.cid) return null;
+  const c = (await readClients()).find((x) => x.id === s.cid);
+  return c && c.login && c.login.username === s.u && s.k === passwordMark(c.login.hash) ? s : null;
+}
 app.use((req, res, next) => {
-  const s = verify(cookies(req).pamz_session);
-  if (!s) {
-    if (req.path.startsWith('/api/')) return res.status(401).json({ error: 'Not signed in' });
-    return res.redirect('/login');
-  }
-  req.user = s; next();
+  sessionUser(req).then((s) => {
+    if (!s) {
+      if (req.path.startsWith('/api/')) return res.status(401).json({ error: 'Not signed in' });
+      return res.redirect('/login');
+    }
+    req.user = s; return next();
+  }).catch(next);
 });
 const adminOnly = (req, res, next) => (req.user.role === 'admin' ? next() : res.status(403).json({ error: 'Read-only access' }));
+// a client login only ever reaches its own account, on every route that names a client
+app.param('cid', (req, res, next, cid) => (req.user.role === 'admin' || req.user.cid === cid ? next() : res.status(404).json({ error: 'Not found' })));
 
 // ---------------------------------------------------------------- static app
 const VENDOR = {
@@ -122,9 +156,16 @@ const validId = (s) => /^[a-z0-9-]{4,64}$/i.test(String(s || ''));
 const newId = () => crypto.randomBytes(8).toString('hex');
 
 async function ensureDirs() { await fsp.mkdir(path.join(DATA_DIR, 'periods'), { recursive: true }); await fsp.mkdir(path.join(DATA_DIR, 'reports'), { recursive: true }); }
-async function readClients() { try { return JSON.parse(await fsp.readFile(clientsFile, 'utf8')); } catch { return []; } }
+/** A missing file is empty; an unreadable one is an error, so it is never replaced by an empty list. */
+async function readJson(file, empty) { let t; try { t = await fsp.readFile(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return empty; throw e; } return JSON.parse(t); }
+const readClients = () => readJson(clientsFile, []);
+// one writer at a time per file set (clients, a client's periods, a client's reports): saves queue up instead of overwriting each other
+const locks = new Map();
+function lock(key, fn) { const prev = locks.get(key) || Promise.resolve(); const run = prev.then(fn, fn); locks.set(key, run.catch(() => {})); return run; }
+const lockClients = (fn) => lock('clients', fn);
+const lockPeriods = (cid, fn) => lock('periods:' + cid, fn);
 async function writeJsonAtomic(file, data, gz) {
-  const tmp = file + '.' + process.pid + '.tmp';
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   const buf = gz ? zlib.gzipSync(JSON.stringify(data)) : JSON.stringify(data, null, 2);
   await fsp.writeFile(tmp, buf); await fsp.rename(tmp, file);
 }
@@ -140,25 +181,45 @@ const notFound = (m) => Object.assign(new Error(m || 'Not found'), { status: 404
 
 app.get('/api/me', (req, res) => res.json({ user: req.user.u, role: req.user.role, ai: !!OPENAI_API_KEY, aiModel: OPENAI_API_KEY ? OPENAI_MODEL : null }));
 
-app.get('/api/clients', wrap(async (req, res) => res.json(await readClients())));
+/** A client as sent to the browser: never the password hash; a client login doesn't see login details at all. */
+const publicClient = (c, user) => { const { login: l, ...o } = c; if (l && user.role === 'admin') o.login = { username: l.username, updatedAt: l.updatedAt }; return o; };
+app.get('/api/clients', wrap(async (req, res) => res.json((await readClients()).filter((c) => req.user.role === 'admin' || c.id === req.user.cid).map((c) => publicClient(c, req.user)))));
 app.post('/api/clients', adminOnly, wrap(async (req, res) => {
   const name = String(req.body.name || '').trim().slice(0, 80); if (!name) throw Object.assign(new Error('Name required'), { status: 400 });
-  const list = await readClients();
   const c = { id: newId(), name, settings: req.body.settings || {}, marketplace: req.body.marketplace || 'US', createdAt: new Date().toISOString() };
-  list.push(c); await writeClients(list); await fsp.mkdir(periodDir(c.id), { recursive: true });
-  res.json(c);
+  await lockClients(async () => { const list = await readClients(); list.push(c); await writeClients(list); });
+  await fsp.mkdir(periodDir(c.id), { recursive: true });
+  res.json(publicClient(c, req.user));
 }));
 app.put('/api/clients/:cid', adminOnly, wrap(async (req, res) => {
-  const list = await readClients(); const c = list.find((x) => x.id === req.params.cid); if (!c) throw notFound();
-  if (req.body.name) c.name = String(req.body.name).trim().slice(0, 80);
-  if (req.body.settings && typeof req.body.settings === 'object') c.settings = req.body.settings;
-  if (req.body.marketplace) c.marketplace = String(req.body.marketplace).slice(0, 8);
-  await writeClients(list); res.json(c);
+  const c = await updateClient(req.params.cid, (x) => {
+    if (req.body.name) x.name = String(req.body.name).trim().slice(0, 80);
+    if (req.body.settings && typeof req.body.settings === 'object') x.settings = req.body.settings;
+    if (req.body.marketplace) x.marketplace = String(req.body.marketplace).slice(0, 8);
+  });
+  res.json(publicClient(c, req.user));
 }));
+const updateClient = (cid, fn) => lockClients(async () => {
+  const list = await readClients(); const c = list.find((x) => x.id === cid); if (!c) throw notFound();
+  fn(c, list); await writeClients(list); return c;
+});
+const badRequest = (m) => Object.assign(new Error(m), { status: 400 });
+// each client's own read-only login
+app.put('/api/clients/:cid/login', adminOnly, wrap(async (req, res) => {
+  const username = String(req.body.username || '').trim().toLowerCase(); const password = String(req.body.password || '');
+  if (!/^[a-z0-9._@+-]{3,60}$/.test(username)) throw badRequest('The username needs 3-60 letters, numbers or . _ @ + -');
+  if (password.length < 8) throw badRequest('The password needs at least 8 characters');
+  const hash = await hashPassword(password);
+  const c = await updateClient(req.params.cid, (x, list) => {
+    if (username === APP_USERNAME || list.some((y) => y.id !== x.id && y.login && y.login.username === username)) throw badRequest(`The username "${username}" is already in use`);
+    x.login = { username, hash, updatedAt: new Date().toISOString() };
+  });
+  res.json(publicClient(c, req.user));
+}));
+app.delete('/api/clients/:cid/login', adminOnly, wrap(async (req, res) => res.json(publicClient(await updateClient(req.params.cid, (x) => { delete x.login; }), req.user))));
 app.delete('/api/clients/:cid', adminOnly, wrap(async (req, res) => {
   if (!validId(req.params.cid)) throw notFound();
-  const list = await readClients(); const i = list.findIndex((x) => x.id === req.params.cid); if (i < 0) throw notFound();
-  list.splice(i, 1); await writeClients(list);
+  await updateClient(req.params.cid, (x, list) => { list.splice(list.indexOf(x), 1); });
   await fsp.rm(periodDir(req.params.cid), { recursive: true, force: true });
   await fsp.rm(reportDir(req.params.cid), { recursive: true, force: true });
   res.json({ ok: true });
@@ -187,7 +248,12 @@ async function updateIndex(cid, p, remove) {
 }
 app.get('/api/clients/:cid/periods/:pid', wrap(async (req, res) => {
   if (!validId(req.params.cid) || !validId(req.params.pid)) throw notFound();
-  try { res.json(await readPeriod(req.params.cid, req.params.pid)); } catch { throw notFound('Period not found'); }
+  let p; try { p = await readPeriod(req.params.cid, req.params.pid); } catch { throw notFound('Period not found'); }
+  if (req.user.role !== 'admin') { // the team's own notes and AI review stay internal
+    delete p.notes; delete p.pending; delete p.batches; delete p.uploadedBy;
+    if (p.ai) { delete p.ai.internal; delete p.ai.internalModel; }
+  }
+  res.json(p);
 }));
 app.post('/api/clients/:cid/periods', adminOnly, wrap(async (req, res) => {
   const list = await readClients(); if (!list.find((x) => x.id === req.params.cid)) throw notFound('Client not found');
@@ -196,7 +262,7 @@ app.post('/api/clients/:cid/periods', adminOnly, wrap(async (req, res) => {
   const p = { id: newId(), label: String(b.label || '').slice(0, 80), start: b.start || '', end: b.end || '', uploadedAt: new Date().toISOString(), uploadedBy: req.user.u,
     files: b.files || {}, bulk: b.bulk, st: b.st || null, summary: b.summary || null, decisions: {}, ai: null };
   await fsp.mkdir(periodDir(req.params.cid), { recursive: true });
-  await writePeriod(req.params.cid, p); await updateIndex(req.params.cid, p);
+  await lockPeriods(req.params.cid, async () => { await writePeriod(req.params.cid, p); await updateIndex(req.params.cid, p); });
   // the period's reports also go into the client's report history
   await lock(req.params.cid, async () => {
   if (p.st && p.st.rows && p.st.rows.length && p.st.startDate) await addReport(req.params.cid, { type: 'sp', fileName: p.files.st || p.st.fileName, start: p.st.startDate, end: p.st.endDate, currency: p.st.currency, format: p.st.format, account: p.st.account, rows: p.st.rows, periodId: p.id, uploadedAt: p.uploadedAt });
@@ -207,15 +273,19 @@ app.post('/api/clients/:cid/periods', adminOnly, wrap(async (req, res) => {
 }));
 app.patch('/api/clients/:cid/periods/:pid', adminOnly, wrap(async (req, res) => {
   if (!validId(req.params.cid) || !validId(req.params.pid)) throw notFound();
-  const p = await readPeriod(req.params.cid, req.params.pid).catch(() => { throw notFound(); });
-  ['decisions', 'ai', 'label', 'summary', 'notes', 'applied', 'done', 'batches', 'pending'].forEach((k) => { if (req.body[k] !== undefined) p[k] = req.body[k]; });
-  await writePeriod(req.params.cid, p); await updateIndex(req.params.cid, p);
+  await lockPeriods(req.params.cid, async () => {
+    const p = await readPeriod(req.params.cid, req.params.pid).catch(() => { throw notFound(); });
+    ['decisions', 'ai', 'label', 'summary', 'notes', 'applied', 'done', 'batches', 'pending'].forEach((k) => { if (req.body[k] !== undefined) p[k] = req.body[k]; });
+    await writePeriod(req.params.cid, p); await updateIndex(req.params.cid, p);
+  });
   res.json({ ok: true });
 }));
 app.delete('/api/clients/:cid/periods/:pid', adminOnly, wrap(async (req, res) => {
   if (!validId(req.params.cid) || !validId(req.params.pid)) throw notFound();
-  await fsp.rm(path.join(periodDir(req.params.cid), req.params.pid + '.json.gz'), { force: true });
-  await updateIndex(req.params.cid, req.params.pid, true);
+  await lockPeriods(req.params.cid, async () => {
+    await fsp.rm(path.join(periodDir(req.params.cid), req.params.pid + '.json.gz'), { force: true });
+    await updateIndex(req.params.cid, req.params.pid, true);
+  });
   // reports that came in with this period go too
   await lock(req.params.cid, async () => {
     const idx = await readReportIndex(req.params.cid);
@@ -228,11 +298,8 @@ app.delete('/api/clients/:cid/periods/:pid', adminOnly, wrap(async (req, res) =>
 // Per client: SP search term and SB reports by date, uploaded with a period or on their own.
 // Used for the 7/14/30/60/90-day analysis windows and the timeline.
 const REPORT_TYPES = ['sp', 'sb', 'tg']; // tg: Amazon's new Targeting report (keyword / target level)
-// one writer at a time per client, so parallel uploads can't lose index entries
-const locks = new Map();
-function lock(cid, fn) { const prev = locks.get(cid) || Promise.resolve(); const run = prev.then(fn, fn); locks.set(cid, run.catch(() => {})); return run; }
 const reportIndexFile = (cid) => path.join(reportDir(cid), 'index.json');
-async function readReportIndex(cid) { try { return JSON.parse(await fsp.readFile(reportIndexFile(cid), 'utf8')); } catch { return { migrated: false, reports: [] }; } }
+const readReportIndex = (cid) => readJson(reportIndexFile(cid), { migrated: false, reports: [] });
 const writeReportIndex = (cid, idx) => writeJsonAtomic(reportIndexFile(cid), idx);
 const cleanRows = (rows) => rows.filter((r) => r && r.m && typeof r.m === 'object').map((r) => {
   const o = { date: String(r.date || '').slice(0, 10), endDate: String(r.endDate || '').slice(0, 10), campaignName: String(r.campaignName || ''), adGroupName: String(r.adGroupName || ''),

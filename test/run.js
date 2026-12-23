@@ -15,7 +15,7 @@ const reports = reportPaths.map((p, i) => Object.assign(E.parseWorkbook(XLSX, XL
 // the new combined search term report carries its Sponsored Brands rows in .sb
 reports.filter((r) => r.sb).forEach((r) => { reports.push(Object.assign(r.sb, { start: r.sb.startDate, end: r.sb.endDate, uploadedAt: r.uploadedAt })); delete r.sb; });
 const sp = reports.filter((r) => r.kind === 'st'); const sbr = reports.filter((r) => r.kind === 'sb'); const tgr = reports.filter((r) => r.kind === 'tg');
-let st = sp[0] || null; let sb = null; let win = null; let tg = null;
+let st = sp[0] || null; let sb = null; let win = null; let tg = null; let sbKw = null;
 const lastEnd = (list) => list.map((r) => r.end).sort().pop();
 if (days > 0) {
   const end = lastEnd(sp.length ? sp : reports); const start = E.addDays(end, -(days - 1));
@@ -23,13 +23,15 @@ if (days > 0) {
   if (c.rows.length) st = { source: 'library', rows: c.rows, startDate: start, endDate: end };
   win = { days, start, end, coveredDays: c.coveredDays, reports: c.reports };
   const s = E.combineReports(sbr, start, end); if (s.rows.length) sb = { rows: s.rows, startDate: start, endDate: end };
+  sbKw = E.combineSbKeywords(sbr, tgr, start, end);
   const t = E.combineReports(tgr, start, end); if (t.rows.length) tg = { rows: t.rows, startDate: start, endDate: end, coveredDays: t.coveredDays };
 } else if (sbr.length || tgr.length) {
   const first = sbr[0] || tgr[0]; const start = st ? st.startDate : first.start; const end = st ? st.endDate : first.end;
   const s = E.combineReports(sbr, start, end); if (s.rows.length) sb = { rows: s.rows, startDate: start, endDate: end };
+  sbKw = E.combineSbKeywords(sbr, tgr, start, end);
   const t = E.combineReports(tgr, start, end); if (t.rows.length) tg = { rows: t.rows, startDate: start, endDate: end, coveredDays: t.coveredDays };
 }
-const res = E.analyze({ bulk, st, sb, tg, window: win });
+const res = E.analyze({ bulk, st, sb, sbKw, tg, window: win });
 console.log('period', res.period, 'src', res.stSource, 'window', JSON.stringify(res.window), 'health', res.health);
 console.log('total', JSON.stringify(res.total));
 console.log('counts', res.counts, 'wasted', res.wastedSpend);
