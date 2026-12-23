@@ -1,7 +1,7 @@
 # PrimeAMZ Ads Intelligence
 
-A password-protected dashboard for weekly Amazon Sponsored Products and Sponsored Brands
-optimisation. Every week, or whenever you have a new bulk file, you upload the **bulk file**, the **SP search term report** and,
+A password-protected dashboard for Amazon Sponsored Products and Sponsored Brands
+optimisation. Whenever you want to optimise (daily, weekly, monthly) you upload the **bulk file**, the **SP search term report** and,
 optionally, the **Sponsored Brands keyword report**. The dashboard analyses them and gives you a
 prioritised action plan. It also produces a **bulk file you can upload to Amazon Ads directly**.
 
@@ -26,7 +26,7 @@ tables and AI summaries. The Action Plan picks its own dates from the same histo
 | **Upload Data** | *Full review* (bulk + SP report + SB report) or *Past reports only* (any number of SP/SB reports, any date range). Report history with day-by-day coverage |
 | **Settings** | Per-client target ACOS and every rule threshold, brand terms that are never negated |
 
-### The weekly plan
+### The plan
 - **One plan per bulk file.** It says what to change today, starting from the bids in that file. It is the same whichever dates the charts show, and the same in the client login.
 - **Dates per decision.** Negatives and new keywords use search terms of the last 60 days. A bid uses the results since its last change when those have 100 clicks, else the last 30 days, else 60. With daily reports the newest 3 days (setting) are left out, because Amazon keeps adding sales to them.
 - **No repeated push.** Clicks are compared with the bid that was in force when they came in, so the same clicks never move a bid twice. A changed bid waits until it has 5 days and 10 clicks, at most 14 days (setting); budgets and placements wait 7 days. These are in the *Waiting* tab.
@@ -94,9 +94,11 @@ Test the engine on files without the UI:
 node test/run.js path/to/bulk.xlsx path/to/search_terms.xlsx [path/to/sb_keyword_report.xlsx] [--days 30] [--out out_bulk.xlsx]
 ```
 
-## Weekly routine
+## Routine
+As often as you like: the plan only changes what has enough new data, so uploading daily does no harm and uploading monthly still works. In simulated accounts the bids ended up about equally close to the right value at every rhythm from daily to monthly. Weekly is a good default, because wasted searches are stopped sooner.
+
 1. Amazon Ads → Bulk operations → last 14 days, Sponsored Products + Sponsored Brands + search term data → download.
-2. Amazon Ads → Reporting → Search term report and Targeting report for the last 30 days, Time unit **Daily**. The repeated days are counted once, with the newest numbers.
+2. Amazon Ads → Reporting → Search term report and Targeting report for the last 30 days (60 for a new client, or when the last report is more than three weeks old), Time unit **Daily**. The repeated days are counted once, with the newest numbers.
 3. Dashboard → Upload Data → drop the files → **Analyze & save period**.
 4. Review the **Action Plan**, adjust values, **Download bulk file**.
 5. Amazon Ads → Bulk operations → Upload. Check the processing report.

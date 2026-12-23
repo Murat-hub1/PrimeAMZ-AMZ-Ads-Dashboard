@@ -784,7 +784,7 @@
     else if (d.targetsWithBid && !d.liveTargets) cause = 'The ad groups of the enabled campaigns are paused or archived, and changes are only suggested where ads are running.';
     else if (d.bulkClicks === 0 && d.termClicks === 0) cause = 'The bulk file and reports have no clicks for these dates. In Amazon Ads → Bulk operations, pick a date range (e.g. last 30 days) so performance columns are filled.';
     else if (d.terms && d.termsMatched / d.terms < 0.5) cause = `Most search terms belong to campaigns that are not in this bulk file${d.unmatchedCampaigns.length ? `, e.g. "${esc(d.unmatchedCampaigns[0].name)}"` : ''}. The reports and the bulk file are probably from different accounts or marketplaces (e.g. US reports with a CA bulk file).`;
-    else cause = 'The data looks complete, and every campaign is within the rules: nothing needs to change today. Upload a new bulk file and reports next week.';
+    else cause = 'The data looks complete, and every campaign is within the rules: nothing needs to change today. Upload a new bulk file and reports once there is new data.';
     return `<div class="card why"><div class="card-h"><h3>${icon('info').replace('<svg', '<svg width="16" height="16" style="color:var(--brand)"')} Why there are no recommendations</h3></div><div class="card-b">
       <ul class="why-list">${items.map(([good, t]) => `<li class="${good ? 'ok' : 'bad'}">${icon(good ? 'check' : 'alert')}<span>${t}</span></li>`).join('')}</ul>
       <p style="margin:12px 0 0"><b>Most likely:</b> ${cause}</p>
@@ -806,7 +806,7 @@
     const age = Math.floor((Date.now() - Math.min(+new Date(p.uploadedAt), made || Infinity)) / 86400000);
     if (age >= 8) out.push(box(`<b>This bulk file is ${age} days old.</b> Upload a new one first, so changes start from today's bids.`));
     const sp = historyRange('sp'); const up = isoDay(p.uploadedAt); const gap = sp ? E.daysBetween(sp.end, up) - 1 : 0;
-    if (sp && gap > 14 && !(p.bulk.embeddedST && p.bulk.embeddedST.length)) out.push(box(`<b>The newest search term report ends ${fmtDateY(sp.end)}.</b> Add a newer one for this week's negatives and new keywords.`));
+    if (sp && gap > 14 && !(p.bulk.embeddedST && p.bulk.embeddedST.length)) out.push(box(`<b>The newest search term report ends ${fmtDateY(sp.end)}.</b> Add a newer one for up-to-date negatives and new keywords.`));
     return out.join('');
   }
   const waitTable = (list) => table('wait', [
@@ -1312,13 +1312,15 @@
           <div class="field"><label>End date</label><input class="input" type="date" id="upEnd" value="${esc(upEnd)}"></div>
         </div>
         <div style="display:flex;gap:10px;margin-top:18px;align-items:center"><button class="btn primary" id="upGo" ${u.bulk ? '' : 'disabled'}>${icon('sparkle')} Analyze & save period</button>${u.bulk || u.st || u.sb || u.tg ? '<button class="btn ghost" id="upReset">Clear</button>' : ''}<span class="small muted">${u.bulk ? '' : 'Add the bulk file to continue.'}</span></div>`;
-      side = `<div class="card"><div class="card-h"><h3>Every week</h3></div><div class="card-b"><ol class="steps">
-        <li>Amazon Ads → Bulk operations: choose the last 14 days, tick "Sponsored Products", "Sponsored Brands" and "Search term data", and download.</li>
-        <li>Amazon Ads → Reporting: download the Search term report and the Targeting report for the <b>last 30 days</b>, with Time unit <b>Daily</b>. The repeated days are counted once and pick up late sales.</li>
-        <li>Drop the files here and press Analyze.</li>
-        <li>Review the Action Plan and download the bulk file.</li>
-        <li>Upload it in Amazon Ads → Bulk operations. When Amazon has processed it, press <b>Mark as done</b>: next week's plan then waits for results and learns from them.</li>
-      </ol><p class="small muted" style="margin-top:14px">Files are detected automatically: drop them in any box.</p></div></div>`;
+      // enough days to join up with the history, with a week of overlap for late sales; the plan uses up to 60
+      const last = historyRange('sp'); const days = last && E.daysBetween(last.end, isoDay(new Date())) <= 23 ? 30 : 60;
+      side = `<div class="card"><div class="card-h"><h3>How to optimise</h3></div><div class="card-b"><ol class="steps">
+        <li>Amazon Ads → <b>Bulk operations</b>: last 14 days, with Sponsored Products, Sponsored Brands and search term data ticked.</li>
+        <li>Amazon Ads → <b>Reporting</b>: Search term report and Targeting report, last ${days} days, Time unit <b>Daily</b>. Repeated days are counted once.</li>
+        <li>Drop the files here and press <b>Analyze</b>.</li>
+        <li>Review the Action Plan, download its bulk file and upload it to Amazon.</li>
+        <li>When Amazon has processed it, press <b>Mark as done</b>, so the next plan can wait for results and learn from them.</li>
+      </ol><p class="small muted" style="margin-top:14px">Do this whenever you like: daily, weekly or monthly. The plan only changes what has enough new data. Once a week is a good rhythm.</p></div></div>`;
     } else {
       const rows = u.staged.map((f, i) => { const m = sumSpend(f.rows); const ov = S.reports.filter((r) => r.type === typeOf(f.kind) && overlaps(r, f.startDate, f.endDate)).length;
         return `<tr><td><span class="tag ${f.kind === 'sb' ? 'info' : f.kind === 'tg' ? 'good' : 'brand'}">${REPORT_LABEL[typeOf(f.kind)]}</span>${f.format === 'unified' ? ' <span class="tag neutral" title="Amazon\'s new combined Search term report">new format</span>' : ''}<small class="trunc muted" style="max-width:280px">${esc(f.fileName)}</small></td><td>${fmtDate(f.startDate)} – ${fmtDateY(f.endDate)}<small class="muted">${E.daysBetween(f.startDate, f.endDate)} days</small></td><td class="n">${int(f.rows.length)}</td><td class="n">${money(m.spend)}</td><td class="n">${money(m.sales)}</td><td>${ov ? `<span class="tag warn" title="Days covered twice are counted once: a daily report beats a summary, a shorter report beats a longer one, then the newest upload wins">Overlaps ${ov} report${ov > 1 ? 's' : ''}</span>` : '<span class="tag good">New dates</span>'}</td><td><button class="btn sm ghost" data-unstage="${i}" aria-label="Remove">✕</button></td></tr>`; }).join('');

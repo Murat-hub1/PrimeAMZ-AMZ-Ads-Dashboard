@@ -293,8 +293,9 @@ table.t { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 
 .drop.done .ic { background: var(--good); color: #fff; }
 .drop input { display: none; }
 .steps { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; list-style: none; counter-reset: s; }
-.steps li { counter-increment: s; display: flex; gap: 12px; color: var(--text-2); font-size: 13px; }
-.steps li::before { content: counter(s); width: 22px; height: 22px; border-radius: 50%; background: var(--brand-soft); color: var(--brand-ink); display: grid; place-items: center; font-size: 12px; font-weight: 700; flex: none; }
+.steps li { counter-increment: s; position: relative; padding-left: 34px; min-height: 22px; line-height: 1.6; color: var(--text-2); font-size: 13px; } /* not flex: bold words would become columns */
+.steps li b { color: var(--text); }
+.steps li::before { content: counter(s); position: absolute; left: 0; top: 0; width: 22px; height: 22px; border-radius: 50%; background: var(--brand-soft); color: var(--brand-ink); display: grid; place-items: center; font-size: 12px; font-weight: 700; flex: none; }
 
 /* forms */
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
