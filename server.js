@@ -256,7 +256,7 @@ app.get('/api/clients/:cid/periods/:pid', wrap(async (req, res) => {
   res.json(p);
 }));
 app.post('/api/clients/:cid/periods', adminOnly, wrap(async (req, res) => {
-  const list = await readClients(); if (!list.find((x) => x.id === req.params.cid)) throw notFound('Client not found');
+  const list = await readClients(); if (!list.find((x) => x.id === req.params.cid)) throw notFound('Account not found');
   const b = req.body || {};
   if (!b.bulk) throw Object.assign(new Error('A bulk file is required'), { status: 400 });
   const p = { id: newId(), label: String(b.label || '').slice(0, 80), start: b.start || '', end: b.end || '', uploadedAt: new Date().toISOString(), uploadedBy: req.user.u,
@@ -428,7 +428,7 @@ async function backfillGranularity(cid, idx) {
 }
 app.get('/api/clients/:cid/reports', wrap(async (req, res) => {
   if (!validId(req.params.cid)) throw notFound();
-  const list = await readClients(); if (!list.find((x) => x.id === req.params.cid)) throw notFound('Client not found');
+  const list = await readClients(); if (!list.find((x) => x.id === req.params.cid)) throw notFound('Account not found');
   const idx = await lock(req.params.cid, async () => backfillGranularity(req.params.cid, await migrateReports(req.params.cid, await readReportIndex(req.params.cid))));
   res.json(idx.reports.slice().sort((a, b) => String(b.end).localeCompare(String(a.end)) || String(b.uploadedAt).localeCompare(String(a.uploadedAt))));
 }));
@@ -438,7 +438,7 @@ app.get('/api/clients/:cid/reports/:rid', wrap(async (req, res) => {
 }));
 app.post('/api/clients/:cid/reports', adminOnly, wrap(async (req, res) => {
   if (!validId(req.params.cid)) throw notFound();
-  const list = await readClients(); if (!list.find((x) => x.id === req.params.cid)) throw notFound('Client not found');
+  const list = await readClients(); if (!list.find((x) => x.id === req.params.cid)) throw notFound('Account not found');
   const b = req.body || {};
   if (!REPORT_TYPES.includes(b.type)) throw Object.assign(new Error('Report type must be sp, sb or tg'), { status: 400 });
   if (!isDate(b.start) || !isDate(b.end) || b.start > b.end) throw Object.assign(new Error('The report needs a start and end date'), { status: 400 });
@@ -498,16 +498,20 @@ app.post('/api/ai', adminOnly, wrap(async (req, res) => {
   if (!OPENAI_API_KEY) throw Object.assign(new Error('OPENAI_API_KEY is not configured on the server'), { status: 400 });
   const { context, mode } = req.body || {};
   const sys = mode === 'client'
-    ? 'You are a senior Amazon PPC strategist at PrimeAMZ, an Amazon advertising agency. Write a polished, client-facing executive summary of this Amazon Ads review (Sponsored Products, plus Sponsored Brands when that data is present). Plain, confident business English. Structure: a 2-sentence headline, then "What happened" (3-5 bullets with numbers; use weeklyTimeline to describe the direction of travel over recent weeks when it has 3 or more weeks), "What we are changing" (3-5 bullets tied to the action plan), and "What to expect next cycle" (2 bullets). Use only numbers from the data. No markdown tables, no emojis, under 300 words.'
-    : 'You are a senior Amazon PPC strategist. Review the account data and give the account manager a sharp internal diagnosis: the 5 most important problems or opportunities, ranked, each with the specific evidence from the data and the concrete action to take in Amazon Ads. Use weeklyTimeline to separate lasting trends from one-off weeks, and say where the analysis window looks too short or has missing days to trust a change. Cover Sponsored Brands (new-to-brand share, top-of-search share, keyword ACOS) when present. Flag any recommendation in the action plan you would NOT apply, and why. Use only numbers from the data. Under 380 words, bullets.';
+    ? 'You are a senior Amazon PPC strategist at PrimeAMZ, an Amazon advertising agency. Write a polished executive summary, for the brand owner, of this Amazon Ads review (Sponsored Products, plus Sponsored Brands when that data is present). Plain, confident business English. Structure: a 2-sentence headline, then "What happened" (3-5 bullets with numbers; use weeklyTimeline to describe the direction of travel over recent weeks when it has 3 or more weeks), "What we are changing" (3-5 bullets tied to the action plan), and "What to expect next cycle" (2 bullets). Use only numbers from the data. No markdown tables, no emojis, under 300 words. Never use the word "client": write "your account" or the brand name.'
+    : 'You are a senior Amazon PPC strategist. Review the account data and give the account manager a sharp internal diagnosis: the 5 most important problems or opportunities, ranked, each with the specific evidence from the data and the concrete action to take in Amazon Ads. Use weeklyTimeline to separate lasting trends from one-off weeks, and say where the analysis window looks too short or has missing days to trust a change. Cover Sponsored Brands (new-to-brand share, top-of-search share, keyword ACOS) when present. Flag any recommendation in the action plan you would NOT apply, and why. Use only numbers from the data. Under 380 words, bullets. Never use the word "client": write "the account" or the brand name.';
   const r = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${OPENAI_API_KEY}` },
-    body: JSON.stringify({ model: OPENAI_MODEL, temperature: 0.4, messages: [{ role: 'system', content: sys }, { role: 'user', content: 'Account data (JSON):\n' + JSON.stringify(context).slice(0, 60000) }] }),
-  });
+    signal: AbortSignal.timeout(180000),
+    // only what every model accepts: newer ones refuse settings such as temperature
+    body: JSON.stringify({ model: OPENAI_MODEL, messages: [{ role: 'system', content: sys }, { role: 'user', content: 'Account data (JSON):\n' + JSON.stringify(context).slice(0, 90000) }] }),
+  }).catch((e) => { throw Object.assign(new Error(e.name === 'TimeoutError' ? 'The AI took too long to answer. Please try again.' : 'The AI service could not be reached. Please try again.'), { status: 502 }); });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error((j.error && j.error.message) || `OpenAI error ${r.status}`), { status: 502 });
-  res.json({ text: j.choices && j.choices[0] && j.choices[0].message ? j.choices[0].message.content : '', model: j.model });
+  const text = String((j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '').trim();
+  if (!text) throw Object.assign(new Error('The AI returned an empty answer. Please try again.'), { status: 502 });
+  res.json({ text, model: j.model });
 }));
 
 ensureDirs().then(() => app.listen(PORT, () => console.log(`PrimeAMZ dashboard on :${PORT} (data: ${DATA_DIR})`)));

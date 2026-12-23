@@ -22,7 +22,7 @@ tables and AI summaries. The Action Plan picks its own dates from the same histo
 | **Products** | Per-SKU economics, including **max CPC at target ACOS** (AOV × target ACOS × CVR) |
 | **Sponsored Brands** | SB spend, sales, ACOS, new-to-brand orders, top-of-search impression share, campaign and keyword tables, suggested bid changes and pauses |
 | **Trends & History** | Weekly SP and SB timeline from the whole report history, plus spend, sales, ACOS, orders and health across every uploaded period |
-| **Client Report** | Branded, print-ready report (Print → Save as PDF) |
+| **Report** | Branded, print-ready report (Print → Save as PDF) |
 | **Upload Data** | *Full review* (bulk + SP report + SB report) or *Past reports only* (any number of SP/SB reports, any date range). Report history with day-by-day coverage |
 | **Settings** | Per-client target ACOS and every rule threshold, brand terms that are never negated |
 
@@ -73,8 +73,8 @@ The generated bulk file uses the sheet name, all columns, and the enum values
 5. **Settings → Networking → Generate Domain**. Open it and sign in with username `primeamz` and your password.
 
 Optional:
-- Client logins: created per client in **Settings → Client login**. Read-only, and each opens only its own account (no other clients, no internal AI review, no uploads, settings or bulk downloads). The old shared `CLIENT_USERNAME` / `CLIENT_PASSWORD` login opened every client and no longer works.
-- `OPENAI_API_KEY` (and `OPENAI_MODEL`, default `gpt-4o-mini`): enables the AI "Client summary" and "Strategist review" buttons. Without a key, a rule-based summary is shown instead.
+- Client logins: created per client in **Settings → View-only login**. Read-only, and each opens only its own account (no other clients, no internal AI review, no uploads, settings or bulk downloads). The old shared `CLIENT_USERNAME` / `CLIENT_PASSWORD` login opened every client and no longer works.
+- `OPENAI_API_KEY` (and `OPENAI_MODEL`, default `gpt-4o-mini`): enables the AI "Summary" and "Strategist review" buttons. Any OpenAI chat model works, including ones that refuse a fixed temperature. Without a key, a rule-based summary is shown instead.
 
 ## Run locally
 
@@ -103,7 +103,7 @@ As often as you like: the plan only changes what has enough new data, so uploadi
 4. Review the **Action Plan**, adjust values, **Download bulk file**.
 5. Amazon Ads → Bulk operations → Upload. Check the processing report.
 6. Once Amazon shows the upload as processed, press **Mark as done** in the Action Plan. Those changes move to the *Done* tab, are greyed out and never go into a bulk file again; the rest stay *Open*, so you can come back for lower-priority items and download again. If Amazon reported errors, press *Not uploaded* (or *undo* on an applied upload) to reopen them. **View full history** lists every upload marked done, over all bulk files, with the old and new value of each change.
-7. Share the **Client Report** (PDF) or the client login.
+7. Share the **Report** (PDF) or the view-only login.
 
 ## Backup
 Settings → **Backup** downloads one file with every client's uploads, reports, plans, history and logins (passwords only as hashes). **Restore** replaces everything with such a file; incomplete or changed files are refused, and the data from before is kept in `DATA_DIR/before-restore`. Keep the file private.

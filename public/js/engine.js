@@ -1631,20 +1631,27 @@
       recCount: recs.length, insights, scaled: rows.some((r) => r.scaled) };
   }
 
+  /** The campaign that earns most above its target. A few orders at a tiny ACOS don't make a top performer. */
+  function topCampaign(campaigns, T) {
+    const t = (c) => c.target || T; const worth = (c) => c.m.sales * t(c) - c.m.spend;
+    return campaigns.filter((c) => c.m.orders >= 3 && c.m.acos <= t(c)).sort((x, y) => worth(y) - worth(x))[0] || null;
+  }
   function buildInsights({ total, T, S, campaigns, wastedSpend, stTotal, termsTagged, products, recs, manualShare, days }) {
     const out = [];
     const a = total.acos;
     out.push({ kind: a <= T ? 'good' : (a <= T * 1.4 ? 'warning' : 'critical'), title: `Account ACOS ${fmtP(a)} against a ${S.targetAcos}% target`,
       text: `${fmt$(total.spend)} ad spend produced ${fmt$(total.sales)} in sales (${total.roas.toFixed(2)}x ROAS) over ${days} days.` });
-    const best = campaigns.filter((c) => c.m.orders > 0).sort((x, y) => x.m.acos - y.m.acos)[0];
-    if (best) out.push({ kind: 'good', title: `Top performer: ${best.name}`, text: `${fmtP(best.m.acos)} ACOS, ${best.m.orders} orders, ${fmt$(best.m.sales)} in sales. It gets more budget and higher bids.` });
+    const planned = (c, f) => recs.filter((r) => r.campaignName === c.name && r.selected && f(r)).length; const isBid = (r) => r.category === 'bid' && r.field === 'Bid'; const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+    const best = topCampaign(campaigns, T);
+    if (best) { const up = planned(best, (r) => isBid(r) && r.proposed > r.current); const bud = planned(best, (r) => r.category === 'budget' && r.proposed > r.current);
+      out.push({ kind: 'good', title: `Top performer: ${best.name}`, text: `${fmtP(best.m.acos)} ACOS, ${cnt(best.m.orders)} orders, ${fmt$(best.m.sales)} in sales.${up || bud ? ` The plan gives it ${[up && plural(up, 'higher bid'), bud && 'more budget'].filter(Boolean).join(' and ')}.` : ''}` }); }
     const excess = (c) => c.m.spend - c.m.sales * T;
     const worst = campaigns.filter((c) => c.m.spend > 0).sort((x, y) => excess(y) - excess(x))[0];
-    if (worst && worst.m.acos > T * 1.3 && excess(worst) > 0) out.push({ kind: 'critical', title: `Biggest drag: ${worst.name}`, text: `${fmt$(worst.m.spend)} spend at ${fmtP(worst.m.acos)} ACOS. Bid reductions and negatives are queued for it.` });
+    if (worst && worst.m.acos > T * 1.3 && excess(worst) > 0) out.push({ kind: 'critical', title: `Biggest drag: ${worst.name}`, text: `${fmt$(worst.m.spend)} spend at ${fmtP(worst.m.acos)} ACOS.${(() => { const d = planned(worst, (r) => (isBid(r) && r.proposed < r.current) || r.proposed === 'paused'); const n = planned(worst, (r) => r.category === 'negative' && !r.isolation); return d || n ? ` The plan has ${[d && plural(d, 'bid cut'), n && plural(n, 'negative')].filter(Boolean).join(' and ')} for it.` : ''; })()}` });
     if (stTotal.spend > 0) out.push({ kind: wastedSpend / stTotal.spend > 0.6 ? 'warning' : 'info', title: `${fmtP(wastedSpend / stTotal.spend)} of search-term spend had no orders`,
-      text: `${fmt$(wastedSpend)} went to ${termsTagged.filter((t) => t.m.orders === 0).length} search terms with no orders. Most have too few clicks to judge yet. Terms that crossed the threshold are queued as negatives.` });
+      text: `${fmt$(wastedSpend)} went to ${termsTagged.filter((t) => t.m.orders === 0).length.toLocaleString('en-US')} search terms with no orders. Most have too few clicks to judge yet.${(() => { const n = recs.filter((r) => r.category === 'negative' && !r.isolation && r.selected).length; return n ? ` ${n} ${n === 1 ? 'is' : 'are'} in the plan as negative${n === 1 ? '' : 's'}.` : ''; })()}` });
     if (manualShare === 0) out.push({ kind: 'warning', title: 'All campaigns are Auto-targeted', text: `There are no manual Exact campaigns. ${recs.filter((r) => r.category === 'harvest' && r.selected).length} proven search terms are ready to move into new manual campaigns.` });
-    const loss = products.filter((p) => p.m.orders > 0 && p.m.acos > T * 2);
+    const loss = products.filter((p) => p.m.orders > 0 && p.m.acos > T * 2).sort((x, y) => excess(y) - excess(x)); // the most expensive first
     loss.forEach((p) => out.push({ kind: 'critical', title: `${p.sku} is unprofitable to advertise at current CPCs`, text: `Average order value ${fmt$(p.m.aov)} and ${fmtP(p.m.cvr)} conversion rate mean a click is worth at most ${fmt$(p.breakEvenCpc)} at a ${S.targetAcos}% ACOS. It is paying ${fmt$(p.m.cpc)}.` }));
     const capped = campaigns.filter((c) => c.util >= S.budgetCapUtil / 100);
     if (capped.length) out.push({ kind: 'info', title: `${capped.length} campaign${capped.length > 1 ? 's' : ''} running out of budget`, text: capped.map((c) => `${c.name} (${fmtP(c.util)})`).join(', ') });
@@ -1826,5 +1833,5 @@
     return wb;
   }
 
-  return { DEFAULT_SETTINGS, readBook, parseWorkbook, analyze, buildBulkRows, bulkWorkbook, combineReports, combineSbKeywords, fileDates, planInputs, settingLine, granularityOf, reportSummary, checkBulkFile, dailySeries, ngrams, derive, emptyM, addM, isAsin, fmt$, fmtP, toDateStr, addDays, daysBetween };
+  return { DEFAULT_SETTINGS, topCampaign, readBook, parseWorkbook, analyze, buildBulkRows, bulkWorkbook, combineReports, combineSbKeywords, fileDates, planInputs, settingLine, granularityOf, reportSummary, checkBulkFile, dailySeries, ngrams, derive, emptyM, addM, isAsin, fmt$, fmtP, toDateStr, addDays, daysBetween };
 });

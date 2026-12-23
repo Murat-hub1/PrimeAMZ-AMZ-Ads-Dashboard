@@ -64,7 +64,7 @@
     { id: 'brands', label: 'Sponsored Brands', icon: 'brands' },
     { id: 'trends', label: 'Trends & History', icon: 'trends' },
     { sec: 'Share' },
-    { id: 'report', label: 'Client Report', icon: 'report' },
+    { id: 'report', label: 'Report', icon: 'report' },
     { sec: 'Manage', admin: true },
     { id: 'upload', label: 'Upload Data', icon: 'upload', admin: true },
     { id: 'settings', label: 'Settings', icon: 'settings', admin: true },
@@ -123,7 +123,7 @@
       S.me = await api('GET', '/api/me');
       document.body.classList.toggle('viewer', !isAdmin());
       $$('.admin-only').forEach((el) => el.classList.toggle('hidden', !isAdmin()));
-      $('#whoName').textContent = S.me.user; $('#whoRole').textContent = isAdmin() ? 'Administrator' : 'Client (view only)';
+      $('#whoName').textContent = S.me.user; $('#whoRole').textContent = isAdmin() ? 'Administrator' : 'View only';
       $('#avatar').textContent = (S.me.user || 'P')[0].toUpperCase();
       S.clients = await api('GET', '/api/clients');
       const want = localStorage.getItem('pamz-client');
@@ -135,7 +135,7 @@
   }
 
   function renderClientSelect() {
-    $('#clientSel').innerHTML = S.clients.length ? S.clients.map((c) => `<option value="${c.id}" ${S.client && c.id === S.client.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('') : '<option value="">No clients yet</option>';
+    $('#clientSel').innerHTML = S.clients.length ? S.clients.map((c) => `<option value="${c.id}" ${S.client && c.id === S.client.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('') : '<option value="">No accounts yet</option>';
   }
   const loadChanges = () => api('GET', `/api/clients/${S.client.id}/changes`).catch(() => ({ batches: [], outcomes: {} }));
   async function selectClient(id) {
@@ -473,7 +473,7 @@
     if (location.hash.slice(1) !== S.view) history.replaceState(null, '', '#' + S.view);
     const c = $('#content');
     const needsData = !['upload', 'settings', 'trends'].includes(S.view) || (S.view === 'trends' && !S.reports.length);
-    if (!S.client) { c.innerHTML = emptyState('No client accounts yet', isAdmin() ? 'Create your first client, then upload a bulk file and a search term report.' : 'No client accounts have been set up yet.', isAdmin() ? '<button class="btn primary" data-act="new-client">+ Create client</button>' : ''); return; }
+    if (!S.client) { c.innerHTML = emptyState('No accounts yet', isAdmin() ? 'Create your first account, then upload a bulk file and a search term report.' : 'No accounts have been set up yet.', isAdmin() ? '<button class="btn primary" data-act="new-client">+ Create account</button>' : ''); return; }
     if (needsData && !S.result) { c.innerHTML = emptyState(`No data for ${esc(S.client.name)} yet`, 'Upload the bulk file and Sponsored Products search term report for this period to see the analysis.', isAdmin() ? `<button class="btn primary" data-view-go="upload">${icon('upload')} Upload data</button>` : ''); return; }
     const fn = { overview: vOverview, actions: vActions, campaigns: vCampaigns, terms: vTerms, ngrams: vNgrams, placements: vPlacements, products: vProducts, brands: vBrands, trends: vTrends, report: vReport, upload: vUpload, settings: vSettings }[S.view];
     c.innerHTML = (S.winNote && needsData && S.result && S.view !== 'actions' ? `<div class="notice">${icon('info')}<span>${esc(S.winNote)}</span></div>` : '') + fn();
@@ -563,6 +563,13 @@
       <div class="hparts">${r.healthParts.map((h) => `<div class="hpart"><div class="row"><span>${h.label}</span><span class="num">${Math.round(h.score * h.weight)}/${h.weight}</span></div><div class="meter"><span style="width:${h.score * 100}%"></span></div></div>`).join('')}</div>
     </div></div></div>`;
   }
+  const INSIGHTS_SHOWN = 4;
+  function insightsCard(list) {
+    const more = list.length - INSIGHTS_SHOWN; const all = S.ui.allInsights || more < 2; // one extra card is not worth a button
+    return `<div class="card"><div class="card-h"><h3>Key insights</h3>${more >= 2 ? `<span class="sub">${list.length}</span>` : ''}</div><div class="card-b"><div class="insights">${(all ? list : list.slice(0, INSIGHTS_SHOWN)).map(insightHtml).join('')}</div>${more >= 2 ? `<button class="btn sm" style="width:100%;justify-content:center;margin-top:12px" data-act="more-insights" aria-expanded="${all}">${all ? 'Show less' : `View ${more} more`}</button>` : ''}</div></div>`;
+  }
+  /** AI text: safe HTML with the bold words, headings and bullets the models write as markdown. */
+  const aiHtml = (t) => esc(t).replace(/^#{1,6}\s+(.+)$/gm, '<b>$1</b>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/^(\s*)[-*]\s+/gm, '$1• ').replace(/\n{3,}/g, '\n\n');
   const insightHtml = (i) => `<div class="insight s-${i.kind}"><div class="ic">${icon({ good: 'check', warning: 'alert', critical: 'x', info: 'info' }[i.kind])}</div><div><b>${esc(i.title)}</b><p>${esc(i.text)}</p></div></div>`;
   function savingsOf(recs) { return recs.filter((r) => r.selected && r.impact && r.impact.type === 'savings').reduce((s, r) => s + Math.max(0, r.impact.value || 0), 0); }
 
@@ -595,7 +602,7 @@
     </div>
     ${r.sb ? sbSnapshot(r) : ''}
     <div class="grid g-2 mt">
-      <div class="card"><div class="card-h"><h3>Key insights</h3></div><div class="card-b"><div class="insights">${extraInsights.concat(r.insights).map(insightHtml).join('')}</div></div></div>
+      ${insightsCard(extraInsights.concat(r.insights))}
       ${aiCard()}
     </div>`;
   }
@@ -618,20 +625,20 @@
   function aiCard() {
     const ai = (S.period && S.period.ai) || {};
     const has = S.me.ai; if (!isAdmin()) delete ai.internal; // the server already withholds it from clients
-    return `<div class="card"><div class="card-h"><h3>${icon('sparkle').replace('<svg', '<svg width="16" height="16" style="color:var(--brand)"')} Executive summary</h3><span class="spacer"></span>${isAdmin() && has ? `<div class="seg"><button data-ai="client">Client summary</button><button data-ai="internal">Strategist review</button></div>` : ''}</div>
-      <div class="card-b">${ai.client || ai.internal ? `${ai.client ? `<div class="small muted" style="margin-bottom:6px">AI client summary${ai.clientModel ? ' · ' + esc(ai.clientModel) : ''}</div><div class="ai-box">${esc(ai.client)}</div>` : ''}${ai.internal ? `<div class="small muted" style="margin:${ai.client ? '16px' : '0'} 0 6px">AI strategist review (internal)</div><div class="ai-box">${esc(ai.internal)}</div>` : ''}` :
+    return `<div class="card"><div class="card-h"><h3>${icon('sparkle').replace('<svg', '<svg width="16" height="16" style="color:var(--brand)"')} Executive summary</h3><span class="spacer"></span>${isAdmin() && has ? `<div class="seg"><button data-ai="client">Summary</button><button data-ai="internal">Strategist review</button></div>` : ''}</div>
+      <div class="card-b">${ai.client || ai.internal ? `${ai.client ? `<div class="small muted" style="margin-bottom:6px">AI summary${ai.clientModel ? ' · ' + esc(ai.clientModel) : ''}</div><div class="ai-box">${aiHtml(ai.client)}</div>` : ''}${ai.internal ? `<div class="small muted" style="margin:${ai.client ? '16px' : '0'} 0 6px">AI strategist review (internal)</div><div class="ai-box">${aiHtml(ai.internal)}</div>` : ''}` :
         `<div class="ai-box">${esc(ruleSummary())}</div>${has ? '' : `<p class="small muted" style="margin-top:12px">${isAdmin() ? 'Add OPENAI_API_KEY in Railway to generate AI-written summaries.' : ''}</p>`}`}</div></div>`;
   }
   function ruleSummary() {
     const r = S.result; const m = r.total; const t = r.settings.targetAcos / 100;
     const sel = r.recs.filter((x) => (x.selected || x.done) && !x.infoOnly);
     const cnt = (c) => sel.filter((x) => x.category === c).length;
-    const best = r.campaigns.filter((c) => c.m.orders).sort((a, b) => a.m.acos - b.m.acos)[0];
+    const best = E.topCampaign(r.campaigns, t);
     const lines = [];
     lines.push(`Over ${r.period.days} days, ${money(m.spend)} in Sponsored Products spend generated ${money(m.sales)} in sales from ${int(m.orders)} orders: a ${pct(m.acos)} ACOS (${m.roas.toFixed(2)}x ROAS) against a ${r.settings.targetAcos}% target.`);
     const cb = compareBase(); if (cb) { const p = cb.m; lines.push(`Compared with the ${cb.label.replace(/^vs /, '')}, sales are ${m.sales >= p.sales ? 'up' : 'down'} ${pct(Math.abs(m.sales - p.sales) / (p.sales || 1), 0)} and ACOS moved from ${pct(p.acos)} to ${pct(m.acos)}.`); }
     if (r.sb) { const b = r.sb.total; lines.push(`Sponsored Brands added ${money(b.sales)} in sales on ${money(b.spend)} spend (${pct(b.acos)} ACOS)${r.sb.ntbPct ? `, with ${pct(r.sb.ntbPct, 0)} of orders from new-to-brand customers` : ''}.`); }
-    if (best) lines.push(`${best.name} is the strongest campaign at ${pct(best.m.acos)} ACOS.`);
+    if (best) lines.push(`${best.name} is the strongest campaign: ${money(best.m.sales)} in sales at ${pct(best.m.acos)} ACOS.`);
     lines.push('');
     lines.push('This cycle we are:');
     if (cnt('bid')) lines.push(`• Adjusting ${cnt('bid')} bids: raising them on profitable targets and lowering them where ACOS is above ${r.settings.targetAcos}%.`);
@@ -680,23 +687,23 @@
     }));
   }
   function aiContext() {
-    const r = S.result; const sm = (m) => ({ spend: +m.spend.toFixed(2), sales: +m.sales.toFixed(2), orders: m.orders, clicks: m.clicks, impressions: m.impressions, acos: m.sales ? +(m.acos * 100).toFixed(1) : null, cpc: +m.cpc.toFixed(2), cvr: +(m.cvr * 100).toFixed(1) });
+    const r = S.result; const sm = (m) => ({ spend: +m.spend.toFixed(2), sales: +m.sales.toFixed(2), orders: +m.orders.toFixed(1), clicks: Math.round(m.clicks), impressions: Math.round(m.impressions), acos: m.sales ? +(m.acos * 100).toFixed(1) : null, cpc: +m.cpc.toFixed(2), cvr: +(m.cvr * 100).toFixed(1) });
     return {
-      client: S.client.name, period: { start: r.period.start, end: r.period.end, days: r.period.days }, currency: CUR, targetAcosPct: r.settings.targetAcos,
+      brand: S.client.name, period: { start: r.period.start, end: r.period.end, days: r.period.days }, currency: CUR, targetAcosPct: r.settings.targetAcos,
       planBasis: S.plan.plan ? { resultsUpTo: S.plan.plan.spEnd || S.plan.plan.kwEnd || null, waitingForData: S.plan.plan.waiting.length, earlierChanges: [...planOutcomes().values()].reduce((a, o) => { a[o.r] = (a[o.r] || 0) + 1; return a; }, {}) } : null,
       analysisWindow: r.window.mode === 'window' ? { start: r.window.start, end: r.window.end, custom: !!r.window.custom, days: r.window.days, coveredDays: r.window.coveredDays, reports: r.window.reports, note: 'Search-term, target and campaign metrics are from the report history for this window; placements and products are from the bulk file.' } : 'upload period',
       totals: sm(r.total), comparedWith: compareBase() ? { label: compareBase().label, ...sm(E.derive(Object.assign(E.emptyM(), compareBase().m))) } : null, healthScore: r.health,
       weeklyTimeline: { note: 'Rows with kind "summary" are one total for a whole summary report range (no weekly split).', sponsoredProducts: weekly('sp').slice(-16).map((w) => ({ from: w.start, to: w.end, kind: w.kind, ...sm(w.m) })), sponsoredBrands: weekly('sb').slice(-16).map((w) => ({ from: w.start, to: w.end, kind: w.kind, ...sm(w.m) })) },
       sponsoredBrands: r.sb ? { totals: sm(r.sb.total), newToBrandOrdersPct: +(r.sb.ntbPct * 100).toFixed(1), topOfSearchImpressionSharePct: +(r.sb.tosIS * 100).toFixed(1),
-        campaigns: r.sb.campaigns.map((c) => ({ name: c.name, ...sm(c.m), ntbPct: +(c.ntbPct * 100).toFixed(1) })),
+        campaigns: r.sb.campaigns.slice(0, 15).map((c) => ({ name: c.name, ...sm(c.m), ntbPct: +(c.ntbPct * 100).toFixed(1) })),
         keywords: r.sb.keywords.slice(0, 25).map((k) => ({ keyword: k.keyword, match: k.matchType, campaign: k.campaignName, ...sm(k.m), tosPct: +(k.tosIS * 100).toFixed(1) })) } : null,
       campaigns: r.campaigns.slice(0, 20).map((c) => ({ name: c.name, type: c.targetingType, budget: c.budget, budgetUtilPct: +(c.util * 100).toFixed(0), strategy: c.strategy, ...sm(c.m), placements: c.placements.map((p) => ({ placement: p.placement, adjPct: p.percentage, ...sm(p.m) })) })),
-      products: r.products.map((p) => ({ sku: p.sku, asin: p.asin, ...sm(p.m), aov: +p.m.aov.toFixed(2), breakEvenCpc: +p.breakEvenCpc.toFixed(2) })),
+      products: r.products.slice().sort((a, b) => b.m.spend - a.m.spend).slice(0, 15).map((p) => ({ sku: p.sku, asin: p.asin, ...sm(p.m), aov: +p.m.aov.toFixed(2), breakEvenCpc: +p.breakEvenCpc.toFixed(2) })),
       topConvertingTerms: r.terms.filter((t) => t.m.orders).sort((a, b) => b.m.sales - a.m.sales).slice(0, 15).map((t) => ({ term: t.term, campaign: t.campaignName, ...sm(t.m) })),
       topWastedTerms: r.terms.filter((t) => !t.m.orders).slice(0, 15).map((t) => ({ term: t.term, campaign: t.campaignName, ...sm(t.m) })),
       wastedSpendNoOrders: r.wastedSpend,
       actionPlan: r.recs.filter((x) => ((x.selected || x.done) && !x.infoOnly) || (x.sb && x.infoOnly)).slice(0, 50).map((x) => ({ status: x.done ? 'already applied in Amazon' : 'planned', type: CATS[x.category].label + (x.infoOnly ? ' (manual)' : ''), campaign: x.campaignName, target: x.target, from: x.current, to: x.proposed, why: x.reason })),
-      insights: r.insights.map((i) => i.title + ': ' + i.text),
+      insights: r.insights.slice(0, 10).map((i) => i.title + ': ' + i.text),
     };
   }
 
@@ -823,7 +830,7 @@
     const chips = (r.brandCandidates || []).map((t) => `<button class="chip-btn" data-act="add-brand" data-term="${esc(t)}">+ ${esc(t)}</button>`).join('');
     if (!has) {
       if (!r.recs.some((x) => x.category === 'negative' || x.category === 'ngram' || x.category === 'sbNegative')) return '';
-      return `<div class="notice">${icon('alert')}<span><b>No brand terms set for this client.</b> Searches for your own brand could be suggested as negatives. Add your brand names${isAdmin() && chips ? ': likely ones from your campaign names are below' : ' in Settings'}. Your own advertised ASINs are always protected.${isAdmin() && chips ? `<span class="range-chips" style="margin-top:8px">${chips}</span>` : ''}</span></div>`;
+      return `<div class="notice">${icon('alert')}<span><b>No brand terms set for this account.</b> Searches for your own brand could be suggested as negatives. Add your brand names${isAdmin() && chips ? ': likely ones from your campaign names are below' : ' in Settings'}. Your own advertised ASINs are always protected.${isAdmin() && chips ? `<span class="range-chips" style="margin-top:8px">${chips}</span>` : ''}</span></div>`;
     }
     const broad = r.brandWarnings || [];
     const warn = broad.length ? `<div class="notice">${icon('alert')}<span><b>${broad.map((x) => `"${esc(x.term)}"`).join(', ')} ${broad.length === 1 ? 'matches' : 'match'} ${broad.map((x) => pct(x.share, 0)).join(' / ')} of all search terms.</b> ${broad.length === 1 ? 'That looks like a product category word' : 'Those look like product category words'}, not a brand, so almost no search can be negated and wasted spend on unrelated searches stays. Brand terms should be your own brand names (and close spellings), e.g. pickleballflow, flowshot. Change them in <a data-view-go="settings" style="cursor:pointer;color:var(--brand);font-weight:600">Settings</a>.</span></div>` : '';
@@ -894,7 +901,7 @@
   function exportPlan() {
     const r = S.result; const wb = XLSX.utils.book_new();
     const m = r.total;
-    const summary = [['PrimeAMZ · Amazon Ads review'], ['Client', S.client.name], ['Period', winLabel() || periodLabel(S.period)], ['Target ACOS', r.settings.targetAcos + '%'], [],
+    const summary = [['PrimeAMZ · Amazon Ads review'], ['Account', S.client.name], ['Period', winLabel() || periodLabel(S.period)], ['Target ACOS', r.settings.targetAcos + '%'], [],
       ['Metric', 'Value'], ['Spend', +m.spend.toFixed(2)], ['Sales', +m.sales.toFixed(2)], ['ACOS', m.sales ? +(m.acos * 100).toFixed(2) + '%' : '—'], ['ROAS', +m.roas.toFixed(2)], ['Orders', m.orders], ['Clicks', m.clicks], ['Impressions', m.impressions], ['CPC', +m.cpc.toFixed(2)], ['CTR', +(m.ctr * 100).toFixed(2) + '%'], ['CVR', +(m.cvr * 100).toFixed(2) + '%'], ['Health score', r.health], [],
       ['Insights'], ...r.insights.map((i) => [i.title, i.text])];
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(summary), 'Summary');
@@ -1226,7 +1233,7 @@
       ['sbPause', 'Sponsored Brands pauses', 'Paused SB keywords spending without orders.'],
       ['sbNegative', 'Sponsored Brands negatives', 'Blocked SB searches that spent without converting.'],
     ].filter(([k]) => cnt(k));
-    return `<div class="toolbar no-print"><span class="muted small">A client-ready summary of this period. Use Print to save it as a PDF.</span><span class="spacer"></span><button class="btn" data-act="export-plan">${icon('file')} Export plan (.xlsx)</button><button class="btn primary" data-act="print">${icon('print')} Print / Save PDF</button></div>
+    return `<div class="toolbar no-print"><span class="muted small">A ready-to-share summary of this period. Use Print to save it as a PDF.</span><span class="spacer"></span><button class="btn" data-act="export-plan">${icon('file')} Export plan (.xlsx)</button><button class="btn primary" data-act="print">${icon('print')} Print / Save PDF</button></div>
     <div class="report">
       <div class="report-head"><img src="/img/logo-white.png" alt="PRIME AMZ" style="height:58px;width:auto;position:relative;z-index:1"><span style="width:1px;align-self:stretch;background:rgba(255,255,255,.25);position:relative;z-index:1"></span>
         <div style="position:relative;z-index:1"><h2>${esc(S.client.name)}: Advertising Performance Review</h2><p>${r.sb ? 'Sponsored Products & Sponsored Brands' : 'Sponsored Products'} · ${esc(winLabel() || periodLabel(S.period))} · Prepared by PRIME AMZ · Ads Intelligence</p></div></div>
@@ -1235,7 +1242,7 @@
         ${kpiTiles(r, compareBase())}
         ${r.daily.length ? `<h3>Daily sales and spend</h3><div style="display:flex;justify-content:flex-end;margin-bottom:6px">${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="chart-wrap sm"><canvas id="chRep"></canvas></div>` : ''}
         <h3>Summary</h3>
-        <div class="ai-box">${esc(ai || ruleSummary())}</div>
+        <div class="ai-box">${ai ? aiHtml(ai) : esc(ruleSummary())}</div>
         <h3>Highlights</h3>
         <div class="insights">${r.insights.slice(0, 5).map(insightHtml).join('')}</div>
         ${changes.length ? `<h3>Optimisations this cycle</h3><div class="change-list">${changes.map(([k, t, d]) => `<div class="change-item"><b class="num" style="color:var(--brand)">${cnt(k)}</b><div><strong>${t}</strong>${d}</div></div>`).join('')}</div>` : ''}
@@ -1296,7 +1303,7 @@
     return parts.length ? `<p class="small" style="margin:12px 0 0">${icon('check').replace('<svg', '<svg width="13" height="13" style="color:var(--good);vertical-align:-2px"')} History totals with overlapping days counted once. ${parts.join(' · ')}</p>` : '';
   }
   function vUpload() {
-    if (!S.client) return emptyState('Create a client first', 'Each client account keeps its own upload history and settings.', '<button class="btn primary" data-act="new-client">+ Create client</button>');
+    if (!S.client) return emptyState('Create an account first', 'Each account keeps its own upload history and settings.', '<button class="btn primary" data-act="new-client">+ Create account</button>');
     const u = S.upload; const full = u.mode !== 'reports';
     const zone = (k, title, hint, opt) => { const f = u[k]; return `<label class="drop ${f ? 'done' : ''}" data-drop="${k}"><input type="file" accept=".xlsx,.xls,.csv" data-file="${k}"><div class="ic">${f ? icon('check') : icon(k === 'sb' ? 'brands' : 'upload')}</div><h4>${f ? esc(f.fileName) : title}${!f && opt ? ' <span class="opt">optional</span>' : ''}</h4><p>${f ? fileDesc(f) : hint}</p></label>`; };
     const st = u.st; const bd = E.fileDates(u.bulk && u.bulk.fileName) || ['', ''];
@@ -1328,7 +1335,7 @@
         ${u.staged.length ? `<div class="table-wrap mt" style="border:1px solid var(--border)"><table class="t"><thead><tr><th>Report</th><th>Dates</th><th class="n">Rows</th><th class="n">Spend</th><th class="n">Sales</th><th>History</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
         <div style="display:flex;gap:10px;margin-top:16px;align-items:center"><button class="btn primary" id="repGo">${icon('upload')} Add ${u.staged.length} report${u.staged.length > 1 ? 's' : ''} to history</button><button class="btn ghost" id="repReset">Clear</button></div>` : ''}`;
       side = `<div class="card"><div class="card-h"><h3>How past reports are used</h3></div><div class="card-b"><ol class="steps">
-        <li>Upload as many past reports as you have. Each one is stored by date in this client's report history.</li>
+        <li>Upload as many past reports as you have. Each one is stored by date in this account's report history.</li>
         <li>The Action Plan uses the last 60 days of them on its own. For charts and tables, pick the dates in the top bar.</li>
         <li>Overlapping dates are never counted twice. Each day is taken from one report: daily rows first, then the shorter report, then the newest upload. A monthly report that overlaps a 14-day report has that report's numbers subtracted, search term by search term, and keeps only the rest.</li>
         <li>The bulk file still comes from the latest full review: its IDs and current bids are what the changes are written against.</li>
@@ -1368,7 +1375,7 @@
       const parsed = E.parseWorkbook(XLSX, wb, file.name);
       const u = S.upload;
       if (parsed.format === 'unified' && parsed.kind === 'st') return addUnified(parsed, file.name, quiet);
-      if (parsed.kind === 'tg') { const other = S.reports.find((r) => r.account && parsed.account && r.account !== parsed.account); if (other) toast(`Check the account: ${file.name} is from "${parsed.account}", earlier reports for this client are from "${other.account}".`, true); }
+      if (parsed.kind === 'tg') { const other = S.reports.find((r) => r.account && parsed.account && r.account !== parsed.account); if (other) toast(`Check the account: ${file.name} is from "${parsed.account}", earlier reports here are from "${other.account}".`, true); }
       if (u.mode === 'reports') {
         if (parsed.kind === 'bulk') throw new Error(`${file.name} is a bulk file. Switch to "Full review" to upload it.`);
         if (!parsed.startDate) throw new Error(`${file.name} has no Start/End Date columns. Download the report again with the Daily or Summary time unit.`);
@@ -1385,7 +1392,7 @@
     const u = S.upload; const sb = parsed.sb; const sp = Object.assign({}, parsed); delete sp.sb;
     if (!sp.rows.length && !sb) { toast(`${name} has no data rows.`, true); return; }
     const other = S.reports.find((r) => r.account && parsed.account && r.account !== parsed.account);
-    if (other) toast(`Check the account: ${name} is from "${parsed.account}", earlier reports for this client are from "${other.account}".`, true);
+    if (other) toast(`Check the account: ${name} is from "${parsed.account}", earlier reports here are from "${other.account}".`, true);
     if (u.mode === 'reports') {
       [sp.rows.length ? sp : null, sb].filter(Boolean).forEach((f) => { if (!u.staged.some((x) => x.fileName === f.fileName && x.kind === f.kind && x.startDate === f.startDate)) u.staged.push(f); });
     } else { if (sp.rows.length) u.st = sp; if (sb) u.sb = sb; delete u.label; }
@@ -1460,23 +1467,23 @@
     ['placementMaxPct', 'Max placement adjustment', '%', 'Upper limit for placement bid boosts.'],
   ];
   function vSettings() {
-    if (!S.client) return emptyState('No client selected', 'Create a client first.', '<button class="btn primary" data-act="new-client">+ Create client</button>');
+    if (!S.client) return emptyState('No account selected', 'Create an account first.', '<button class="btn primary" data-act="new-client">+ Create account</button>');
     const s = Object.assign({}, E.DEFAULT_SETTINGS, rulesV2(S.client.settings || {}));
-    return `<div class="card"><div class="card-h"><h3>Client</h3></div><div class="card-b"><div class="form-grid">
-        <div class="field"><label>Client name</label><input class="input" id="setName" value="${esc(S.client.name)}"></div>
+    return `<div class="card"><div class="card-h"><h3>Account</h3></div><div class="card-b"><div class="form-grid">
+        <div class="field"><label>Account name</label><input class="input" id="setName" value="${esc(S.client.name)}"></div>
         <div class="field"><label>Brand terms (never negated)</label><input class="input" id="setBrand" value="${esc(s.brandTerms)}" placeholder="flowshot, pickleball flow"><small>Comma-separated. Searches containing these, joined or split ("flow shot") or misspelled by a letter, are never negated, and brand keyword bids are cut by at most 10% per cycle.</small></div>
       </div></div></div>
       ${clientLoginCard()}
-      <div class="card mt"><div class="card-h"><h3>Optimisation rules</h3><span class="sub">Saved per client · applied to every period</span><span class="spacer"></span><button class="btn sm ghost" id="setDefaults">Reset to defaults</button></div><div class="card-b"><div class="form-grid">
+      <div class="card mt"><div class="card-h"><h3>Optimisation rules</h3><span class="sub">Saved per account · applied to every period</span><span class="spacer"></span><button class="btn sm ghost" id="setDefaults">Reset to defaults</button></div><div class="card-b"><div class="form-grid">
         ${SETTING_FIELDS.map(([k, l, unit, help]) => `<div class="field"><label for="set_${k}">${l}</label><div class="with-unit"><input class="input num" type="number" step="any" min="0" id="set_${k}" value="${s[k]}">${unit ? `<span>${unit === '$' ? curSymbol() : unit}</span>` : ''}</div><small>${help}</small></div>`).join('')}
       </div><div style="margin-top:18px;display:flex;gap:10px"><button class="btn primary" id="setSave">Save & re-analyze</button></div></div></div>
       ${targetsCard(s)}
       <div class="card mt"><div class="card-h"><h3>Uploaded periods</h3></div><div class="card-b" style="padding:12px 0 0">${table('setPeriods', [
         { k: 'l', label: 'Period', f: (p) => `<b>${esc(periodLabel(p))}</b>` }, { k: 'f', label: 'Files', f: (p) => `<span class="small muted">${esc((p.files && p.files.bulk) || '')}${p.files && p.files.st ? '<br>' + esc(p.files.st) : ''}</span>` },
         { k: 'u', label: 'Uploaded', f: (p) => new Date(p.uploadedAt).toLocaleString() }, { k: 'x', label: '', f: (p) => `<button class="btn sm danger" data-del-period="${p.id}">${icon('trash')} Delete</button>` }], S.periods, { empty: 'No uploads yet' })}</div></div>
-      <div class="card mt"><div class="card-h"><h3>Backup</h3><span class="sub" id="bkInfo"></span></div><div class="card-b"><p class="small muted" style="margin:0 0 12px">One file with every client's uploads, reports, plans, history and logins. Keep it somewhere private, e.g. once a month.</p>
+      <div class="card mt"><div class="card-h"><h3>Backup</h3><span class="sub" id="bkInfo"></span></div><div class="card-b"><p class="small muted" style="margin:0 0 12px">One file with every account's uploads, reports, plans, history and logins. Keep it somewhere private, e.g. once a month.</p>
         <div style="display:flex;gap:10px;flex-wrap:wrap"><a class="btn" href="/api/backup" id="bkGet" download>${icon('download')} Download backup</a><label class="btn ghost" style="cursor:pointer">${icon('upload')} Restore from a backup<input type="file" id="bkPut" accept=".gz" hidden></label></div></div></div>
-      <div class="card mt" style="border-color:var(--crit-soft)"><div class="card-h"><h3>Danger zone</h3></div><div class="card-b"><button class="btn danger" id="delClient">${icon('trash')} Delete client and all its data</button></div></div>`;
+      <div class="card mt" style="border-color:var(--crit-soft)"><div class="card-h"><h3>Danger zone</h3></div><div class="card-b"><button class="btn danger" id="delClient">${icon('trash')} Delete account and all its data</button></div></div>`;
   }
   /** Own target ACOS per campaign and margin per product: both optional, empty = the client's target. */
   function targetsCard(s) {
@@ -1493,21 +1500,21 @@
   /** Each client has its own read-only login that opens only this account. */
   function clientLoginCard() {
     const l = S.client.login;
-    return `<div class="card mt"><div class="card-h"><h3>Client login</h3><span class="sub">${l ? `Active: ${esc(l.username)} · password set ${new Date(l.updatedAt).toLocaleDateString()}` : 'Not set up'}</span></div><div class="card-b">
-      <p class="small muted" style="margin:0 0 12px">A read-only login that opens only ${esc(S.client.name)}. Other clients, the internal AI review, uploads, settings and bulk downloads stay hidden.</p>
+    return `<div class="card mt"><div class="card-h"><h3>View-only login</h3><span class="sub">${l ? `Active: ${esc(l.username)} · password set ${new Date(l.updatedAt).toLocaleDateString()}` : 'Not set up'}</span></div><div class="card-b">
+      <p class="small muted" style="margin:0 0 12px">A read-only login that opens only ${esc(S.client.name)}. Other accounts, the internal AI review, uploads, settings and bulk downloads stay hidden.</p>
       <div class="form-grid"><div class="field"><label for="clUser">Username</label><input class="input" id="clUser" autocomplete="off" value="${esc(l ? l.username : '')}" placeholder="e.g. ${esc(fileSafe(S.client.name).toLowerCase())}"></div>
-        <div class="field"><label for="clPass">${l ? 'New password' : 'Password'}</label><input class="input" id="clPass" type="text" autocomplete="off" spellcheck="false" placeholder="at least 8 characters"><small>Send it to the client yourself: it cannot be shown again. ${l ? 'Changing it signs the client out.' : ''}</small></div></div>
+        <div class="field"><label for="clPass">${l ? 'New password' : 'Password'}</label><input class="input" id="clPass" type="text" autocomplete="off" spellcheck="false" placeholder="at least 8 characters"><small>Send it yourself: it cannot be shown again. ${l ? 'Changing it signs them out.' : ''}</small></div></div>
       <div style="margin-top:14px;display:flex;gap:10px"><button class="btn primary" id="clSave">${l ? 'Change login' : 'Create login'}</button>${l ? '<button class="btn danger" id="clRemove">Remove login</button>' : ''}</div></div></div>`;
   }
   function pSettings() {
     if (!S.client) return;
     const setLogin = (c) => { delete S.client.login; Object.assign(S.client, c); rerenderView(); };
     $('#clSave').addEventListener('click', async () => {
-      try { setLogin(await api('PUT', `/api/clients/${S.client.id}/login`, { username: $('#clUser').value, password: $('#clPass').value })); toast(`Client login "${S.client.login.username}" saved. It opens only ${S.client.name}.`); } catch (e) { toast(e.message, true); }
+      try { setLogin(await api('PUT', `/api/clients/${S.client.id}/login`, { username: $('#clUser').value, password: $('#clPass').value })); toast(`View-only login "${S.client.login.username}" saved. It opens only ${S.client.name}.`); } catch (e) { toast(e.message, true); }
     });
     if ($('#clRemove')) $('#clRemove').addEventListener('click', async () => {
-      if (!confirm(`Remove the client login for ${S.client.name}? The client is signed out right away.`)) return;
-      try { setLogin(await api('DELETE', `/api/clients/${S.client.id}/login`)); toast('Client login removed'); } catch (e) { toast(e.message, true); }
+      if (!confirm(`Remove the view-only login for ${S.client.name}? They are signed out right away.`)) return;
+      try { setLogin(await api('DELETE', `/api/clients/${S.client.id}/login`)); toast('View-only login removed'); } catch (e) { toast(e.message, true); }
     });
     $$('#setSave, [data-save-settings]').forEach((b) => b.addEventListener('click', async () => {
       const s = Object.assign({}, S.client.settings || {});
@@ -1523,10 +1530,10 @@
     info(); $('#bkGet').addEventListener('click', () => setTimeout(info, 4000));
     $('#bkPut').addEventListener('change', async (e) => {
       const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-      if (prompt(`Restoring replaces ALL clients, uploads and history with the contents of ${f.name}.\n\nType RESTORE to continue.`) !== 'RESTORE') return;
+      if (prompt(`Restoring replaces ALL accounts, uploads and history with the contents of ${f.name}.\n\nType RESTORE to continue.`) !== 'RESTORE') return;
       try {
         const res = await fetch('/api/restore', { method: 'POST', headers: { 'Content-Type': 'application/gzip' }, body: f }); const j = await res.json().catch(() => ({})); if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
-        S.clients = await api('GET', '/api/clients'); await selectClient(S.clients[0] && S.clients[0].id); S.view = 'overview'; render(); toast(`Restored ${j.clients} client${j.clients === 1 ? '' : 's'} from the backup of ${new Date(j.at).toLocaleDateString()}`);
+        S.clients = await api('GET', '/api/clients'); await selectClient(S.clients[0] && S.clients[0].id); S.view = 'overview'; render(); toast(`Restored ${j.clients} account${j.clients === 1 ? '' : 's'} from the backup of ${new Date(j.at).toLocaleDateString()}`);
       } catch (err) { toast(err.message, true); }
     });
     $('#setDefaults').addEventListener('click', () => { SETTING_FIELDS.forEach(([k]) => { $('#set_' + k).value = E.DEFAULT_SETTINGS[k]; }); });
@@ -1536,9 +1543,9 @@
       await selectClient(S.client.id); toast('Period deleted'); render();
     }));
     $('#delClient').addEventListener('click', async () => {
-      const name = prompt(`Type the client name to confirm deletion: ${S.client.name}`); if (name !== S.client.name) return;
+      const name = prompt(`Type the account name to confirm deletion: ${S.client.name}`); if (name !== S.client.name) return;
       await api('DELETE', `/api/clients/${S.client.id}`);
-      S.clients = S.clients.filter((c) => c.id !== S.client.id); await selectClient(S.clients[0] && S.clients[0].id); S.view = 'overview'; toast('Client deleted'); render();
+      S.clients = S.clients.filter((c) => c.id !== S.client.id); await selectClient(S.clients[0] && S.clients[0].id); S.view = 'overview'; toast('Account deleted'); render();
     });
   }
 
@@ -1560,7 +1567,7 @@
   function renameClientModal() {
     if (!S.client) return;
     const old = S.client.name;
-    const m = modal('Rename client', `<div class="field"><label>Client / brand name</label><input class="input" id="rnName" style="width:100%" value="${esc(old)}" maxlength="80"><small>Shown in the sidebar, the client report and exports. Uploads, history and settings stay as they are.</small></div>`,
+    const m = modal('Rename account', `<div class="field"><label>Account / brand name</label><input class="input" id="rnName" style="width:100%" value="${esc(old)}" maxlength="80"><small>Shown in the sidebar, the report and exports. Uploads, history and settings stay as they are.</small></div>`,
       '<button class="btn" data-close>Cancel</button><button class="btn primary" id="rnGo">Save name</button>', true);
     setTimeout(() => { const el = $('#rnName'); if (el) { el.focus(); el.select(); } }, 30);
     const go = async () => {
@@ -1574,15 +1581,15 @@
     $('#rnGo').addEventListener('click', go); $('#rnName').addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
   }
   function newClientModal() {
-    const m = modal('New client account', `<div class="field" style="margin-bottom:14px"><label>Client / brand name</label><input class="input" id="ncName" style="width:100%" placeholder="e.g. FlowShot Pickleball" autofocus></div>
+    const m = modal('New account', `<div class="field" style="margin-bottom:14px"><label>Account / brand name</label><input class="input" id="ncName" style="width:100%" placeholder="e.g. FlowShot Pickleball" autofocus></div>
       <div class="field"><label>Target ACOS</label><div class="with-unit"><input class="input" id="ncAcos" type="number" value="30" style="width:100%"><span>%</span></div><small>You can change this and every other rule in Settings later.</small></div>`,
-    '<button class="btn" data-close>Cancel</button><button class="btn primary" id="ncGo">Create client</button>', true);
+    '<button class="btn" data-close>Cancel</button><button class="btn primary" id="ncGo">Create account</button>', true);
     setTimeout(() => $('#ncName').focus(), 30);
     const go = async () => {
       const name = $('#ncName').value.trim(); if (!name) return;
       try {
         const c = await api('POST', '/api/clients', { name, settings: { targetAcos: parseFloat($('#ncAcos').value) || 30 } });
-        S.clients.push(c); m.remove(); await selectClient(c.id); S.view = 'upload'; render(); toast(`Client "${name}" created`);
+        S.clients.push(c); m.remove(); await selectClient(c.id); S.view = 'upload'; render(); toast(`Account "${name}" created`);
       } catch (e) { toast(e.message, true); }
     };
     $('#ncGo').addEventListener('click', go); $('#ncName').addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
@@ -1601,6 +1608,7 @@
     else if (act === 'export-plan') exportPlan();
     else if (act === 'export-terms') { const ws = XLSX.utils.json_to_sheet(termRows(termsFiltered())); const blob = new Blob([XLSX.utils.sheet_to_csv(ws)], { type: 'text/csv' }); const url = URL.createObjectURL(blob); const l = document.createElement('a'); l.href = url; l.download = `search_terms_${fileSafe(S.client.name)}.csv`; l.click(); URL.revokeObjectURL(url); }
     else if (act === 'print') window.print();
+    else if (act === 'more-insights') { S.ui.allInsights = !S.ui.allInsights; const y = window.scrollY; rerenderView(); window.scrollTo(0, y); }
     else if (act === 'new-client') newClientModal();
     else if (act === 'add-brand') addBrandTerm(a.dataset.term);
     else if (act === 'rename-client') renameClientModal();
