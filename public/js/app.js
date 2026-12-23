@@ -114,6 +114,9 @@
   const periodLabel = (p) => p.label || (p.start ? `${fmtDate(p.start)} – ${fmtDateY(p.end)}` : new Date(p.uploadedAt).toLocaleDateString());
   const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
+  const dataEnd = (p) => String(p.end || p.uploadedAt).slice(0, 10);
+  const byData = (list) => list.slice().sort((a, b) => dataEnd(a).localeCompare(dataEnd(b)) || String(a.uploadedAt).localeCompare(String(b.uploadedAt))); // oldest data first
+
   // ------------------------------------------------------------ boot
   async function boot() {
     try {
@@ -151,7 +154,10 @@
   }
   function renderPeriodSelect() {
     const sel = $('#periodSel');
-    sel.innerHTML = (S.periods.length ? S.periods.map((p) => `<option value="${p.id}" ${S.period && p.id === S.period.id ? 'selected' : ''}>${esc(periodLabel(p))}</option>`).join('') : '<option>No data yet</option>')
+    // which upload the plan is written against: named by the day it was uploaded (its data dates are under the page title)
+    const day = (p) => new Date(p.uploadedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    const name = (p, i) => day(p) + (S.periods.filter((x) => day(x) === day(p)).length > 1 ? ', ' + new Date(p.uploadedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '') + (i ? '' : ' · latest');
+    sel.innerHTML = (S.periods.length ? S.periods.map((p, i) => `<option value="${p.id}" ${S.period && p.id === S.period.id ? 'selected' : ''}>${esc(name(p, i))}</option>`).join('') : '<option>No data yet</option>')
       + (isAdmin() && S.client ? '<option value="__new">+ Upload a new bulk file…</option>' : '');
     sel.disabled = !S.periods.length && !isAdmin();
     const w = $('#winSel');
@@ -162,8 +168,9 @@
   async function selectPeriod(id) {
     await flushDecisions();
     S.period = await api('GET', `/api/clients/${S.client.id}/periods/${id}`);
-    const idx = S.periods.findIndex((p) => p.id === id);
-    S.prev = S.periods[idx + 1] || null;
+    // compared with the upload whose data ends before this one's, not simply the one uploaded before it
+    const me = S.periods.find((p) => p.id === id); const older = byData(S.periods.filter((p) => p.id !== id && dataEnd(p) < dataEnd(me)));
+    S.prev = older[older.length - 1] || null;
     await analyzeCurrent();
     renderPeriodSelect();
   }
@@ -278,10 +285,37 @@
     }
     S.sbMeta = sb ? { coveredDays: sb.coveredDays, reports: sb.reports, days: E.daysBetween(range[0], range[1]) } : null;
     S.result = E.analyze({ bulk: p.bulk, st, sb, sbKw, tg, window: win, period: pd.guess && inBulk ? null : pd, currency: CUR, settings });
+    renameKeys();
     const dec = S.period.decisions || {};
     S.result.recs.forEach((r) => { const d = dec[r.key]; if (d) { if (d.s !== undefined) r.selected = d.s; if (d.v !== undefined && d.v !== null) r.proposed = d.v; } });
     syncLinked();
     applyDoneMarks();
+  }
+
+  /** Choices and done marks saved before each match type had its own key: move them to the keyword they belong to. */
+  function renameKeys() {
+    const p = S.period; const done = p.done || {}; const dec = p.decisions || {};
+    const saved = S.result.recs.filter((r) => r.oldKey); const batchOf = (d) => d && (p.batches || []).find((x) => x.id === d.b);
+    // several match types can sit under one old key: as many as that upload held are done, starting with the one
+    // whose value was kept, then the ones that were ticked by default
+    const doneNow = new Set();
+    new Set(saved.map((r) => r.oldKey)).forEach((k) => {
+      const d = done[k]; if (!d) return; const b = batchOf(d); const like = saved.filter((r) => r.oldKey === k);
+      const rank = (r) => (d.v === r.proposed ? 2 : 0) + (r.defaultSelected ? 1 : 0); const n = b ? b.keys.filter((x) => x === k).length : 0;
+      if (like.some((r) => !r.shared)) like.forEach((r) => doneNow.add(r)); else like.sort((x, y) => rank(y) - rank(x)).filter((r, i) => (n ? i < n && rank(r) : d.v === r.proposed)).forEach((r) => doneNow.add(r));
+    });
+    saved.forEach((r) => {
+      const d = done[r.oldKey]; const own = dec[r.oldKey];
+      if (d && doneNow.has(r)) {
+        const b = batchOf(d); const i = b ? b.keys.indexOf(r.oldKey) : -1;
+        done[r.key] = Object.assign({}, d, { v: r.shared && d.v !== r.proposed ? r.proposed : d.v });
+        if (i >= 0) { b.keys[i] = r.key; const it = (b.items || []).find((x) => x.k === r.oldKey); if (it) it.k = r.key; }
+        if (!b || !b.keys.includes(r.oldKey)) delete done[r.oldKey];
+      }
+      // an edited value saved for several match types at once can't be told apart: only the tick is kept
+      if (own && !dec[r.key]) { if (!r.shared) dec[r.key] = own; else if (own.s !== undefined) dec[r.key] = { s: own.s }; }
+      if (!r.shared) delete dec[r.oldKey];
+    });
   }
 
   // ------------------------------------------------------------ changes already applied in Amazon
@@ -297,7 +331,7 @@
   }
   const openRecs = () => S.result.recs.filter((r) => !r.done);
   async function saveDone(fields, msg) {
-    Object.assign(S.period, fields);
+    Object.assign(S.period, fields); renameKeys();
     applyDoneMarks(); rerenderView(); renderNav(); setTopbar($('#title').textContent);
     try { await api('PATCH', `/api/clients/${S.client.id}/periods/${S.period.id}`, fields); if (msg) toast(msg); } catch (e) { toast('Could not save: ' + e.message, true); }
   }
@@ -305,7 +339,7 @@
     const pd = S.period.pending; if (!pd) return;
     const done = Object.assign({}, S.period.done || {});
     pd.items.forEach((it) => { done[it.k] = { at: new Date().toISOString(), v: it.v, b: pd.id }; });
-    const batches = (S.period.batches || []).concat([{ id: pd.id, at: pd.at, doneAt: new Date().toISOString(), file: pd.file, n: pd.items.length, keys: pd.items.map((x) => x.k) }]);
+    const batches = (S.period.batches || []).concat([{ id: pd.id, at: pd.at, doneAt: new Date().toISOString(), file: pd.file, n: pd.items.length, keys: pd.items.map((x) => x.k), items: pd.items }]);
     saveDone({ done, batches, pending: null }, `${pd.items.length} change${pd.items.length === 1 ? '' : 's'} marked as done in Amazon`);
   }
   function undoBatch(id) {
@@ -324,8 +358,21 @@
     const pd = S.period.pending; const batches = S.period.batches || [];
     let out = '';
     if (pd) out += `<div class="pending-bar">${icon('upload')}<span><b>${esc(pd.file)}</b> was downloaded ${new Date(pd.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} with ${pd.items.length} change${pd.items.length === 1 ? '' : 's'}. Once Amazon shows the upload as processed with no errors, mark ${pd.items.length === 1 ? 'it' : 'them'} done.</span><button class="btn sm primary" data-act="mark-done">${icon('check')} Mark ${pd.items.length} as done</button><button class="btn sm ghost" data-act="pending-discard" title="Amazon rejected the file, or it was not uploaded">Not uploaded</button></div>`;
-    if (batches.length) out += `<div class="done-log">${icon('check')}<span>Applied in Amazon: ${batches.map((b) => `<span class="done-batch">${new Date(b.doneAt || b.at).toLocaleDateString([], { month: 'short', day: 'numeric' })} · ${b.n} change${b.n === 1 ? '' : 's'}<button class="linkish" data-undo-batch="${b.id}" title="Open these changes again (e.g. if Amazon reported errors)">undo</button></span>`).join('')}</span></div>`;
+    const link = '<button class="linkish" data-act="applied-history">View full history</button>';
+    if (!batches.length && S.periods.length > 1) out += `<div class="done-log">${icon('check')}<span>Applied in Amazon: nothing from this bulk file yet</span>${link}</div>`;
+    if (batches.length) out += `<div class="done-log">${icon('check')}<span>Applied in Amazon: ${batches.map((b) => `<span class="done-batch">${new Date(b.doneAt || b.at).toLocaleDateString([], { month: 'short', day: 'numeric' })} · ${b.n} change${b.n === 1 ? '' : 's'}<button class="linkish" data-undo-batch="${b.id}" title="Open these changes again (e.g. if Amazon reported errors)">undo</button></span>`).join('')}</span>${link}</div>`;
     return out;
+  }
+
+  /** Everything marked as applied in Amazon for this client, over all its bulk files. */
+  async function appliedHistory() {
+    const m = modal('Applied in Amazon', '<div class="empty small"><span class="spin"></span></div>', '<button class="btn" data-close>Close</button>');
+    let list; try { list = await api('GET', `/api/clients/${S.client.id}/applied`); } catch (e) { $('.modal-b', m).innerHTML = `<p>${esc(e.message)}</p>`; return; }
+    const val = (x, v) => (v === null || v === undefined || v === '' ? '' : x.u === '$' ? money(+v) : x.u === '%' ? v + '%' : esc(v));
+    const row = (x) => `<tr><td>${esc((CATS[x.y] || { label: x.y }).label)}</td><td class="name"><span class="trunc" style="max-width:230px" title="${esc(x.c)}">${esc(x.c)}</span>${x.g && x.g !== x.c ? `<small class="trunc" style="max-width:230px">${esc(x.g)}</small>` : ''}</td><td class="wrap"><b>${esc(x.t)}</b>${x.tt ? ` <span class="small muted">· ${esc(x.tt)}</span>` : ''}</td><td class="n">${val(x, x.f) ? `<span class="muted">${val(x, x.f)}</span> → ` : ''}<b>${val(x, x.v) || 'applied'}</b></td></tr>`;
+    $('.modal-b', m).innerHTML = list.length ? list.map((b, i) => `<details class="hist" ${i ? '' : 'open'}><summary><b>${new Date(b.doneAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</b> · ${b.n} change${b.n === 1 ? '' : 's'} <span class="small muted">· from the bulk file uploaded ${new Date(b.uploadedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span></summary>
+      <div class="table-wrap"><table class="t"><thead><tr><th>Type</th><th>Campaign / ad group</th><th>Target</th><th class="n">Change</th></tr></thead><tbody>${b.items.map(row).join('')}</tbody></table></div></details>`).join('')
+      : `<div class="empty"><h3>Nothing marked as done yet</h3><p>Download a bulk file, upload it in Amazon Ads, then press "Mark as done" in the Action Plan. Every upload is then listed here, also after your next bulk file.</p></div>`;
   }
 
   let saveT = null;
@@ -768,7 +815,7 @@
     XLSX.writeFile(wb, name);
     toast(`Saved ${name} (${out.total} rows, checked). Upload this file, not a report, in Amazon Ads → Bulk operations.`);
     // remember what went into this file, so it can be marked done once Amazon has processed it
-    const pending = { id: 'b' + Date.now().toString(36), at: new Date().toISOString(), file: name, rows: out.total, items: sel.map((r) => ({ k: r.key, v: r.proposed })) };
+    const pending = { id: 'b' + Date.now().toString(36), at: new Date().toISOString(), file: name, rows: out.total, items: sel.map((r) => ({ k: r.key, v: r.proposed, f: r.current, u: r.unit, y: r.category, c: r.campaignName, g: r.adGroupName || '', t: r.target, tt: r.targetType })) };
     S.period.pending = pending; if (S.view === 'actions') rerenderView();
     await flushDecisions();
     try { await api('PATCH', `/api/clients/${S.client.id}/periods/${S.period.id}`, { pending }); } catch { /* non-critical */ }
@@ -1049,7 +1096,7 @@
         ${sbW.length ? `<div class="card"><div class="card-h"><h3>Sponsored Brands ${sbW.every((b) => b.kind === 'summary') ? 'by report' : 'week by week'}</h3></div><div class="card-b" style="padding:12px 0 0">${wkTable('weeksSb', sbW)}</div></div>` : ''}
       </div>` : '';
     if (!S.period) return hist;
-    const ps = S.periods.filter((p) => p.summary).slice().reverse();
+    const ps = byData(S.periods.filter((p) => p.summary));
     const cols = [
       { k: 'p', label: 'Period', f: (p) => `<b>${esc(periodLabel(p))}</b>${p.id === S.period.id ? ' <span class="tag brand">viewing</span>' : ''}` },
       { k: 's', label: 'Spend', n: true, f: (p) => money(p.summary.spend) }, { k: 'sa', label: 'Sales', n: true, f: (p) => money(p.summary.sales) },
@@ -1091,7 +1138,7 @@
         options: Object.assign(b, { plugins: Object.assign(b.plugins, { tooltip: Object.assign(b.plugins.tooltip, { callbacks: { label: (c) => ` ${c.dataset.label}: ${c.parsed.y === null ? '—' : c.parsed.y + '%'}` } }) }), scales: Object.assign(b.scales, { y: Object.assign(b.scales.y, { ticks: { callback: (v) => v + '%' } }) }) }) });
     }
     if (!S.period) return;
-    const ps = S.periods.filter((p) => p.summary).slice().reverse(); if (ps.length < 2) return;
+    const ps = byData(S.periods.filter((p) => p.summary)); if (ps.length < 2) return;
     const labels = ps.map((p) => (p.start ? fmtDate(p.start) + '–' + fmtDate(p.end) : periodLabel(p)));
     let b = chartBase();
     mkChart('chTrend1', { type: 'bar', data: { labels, datasets: [barDs('Sales', ps.map((p) => p.summary.sales), cssVar('--series-1'), { borderWidth: { top: 2 } }), barDs('Spend', ps.map((p) => p.summary.spend), cssVar('--series-2'), { borderWidth: { top: 2 } })] }, options: Object.assign(b, { plugins: Object.assign(b.plugins, { tooltip: Object.assign(b.plugins.tooltip, money$) }), scales: Object.assign(b.scales, { y: Object.assign(b.scales.y, { ticks: { callback: (v) => moneyTick(v) } }) }) }) });
@@ -1375,7 +1422,7 @@
     });
     $('#setDefaults').addEventListener('click', () => { SETTING_FIELDS.forEach(([k]) => { $('#set_' + k).value = E.DEFAULT_SETTINGS[k]; }); });
     $$('[data-del-period]').forEach((b) => b.addEventListener('click', async () => {
-      if (!confirm('Delete this period and its saved selections? This cannot be undone.')) return;
+      if (!confirm('Delete this upload, its reports, its saved selections and its part of the applied history? This cannot be undone.')) return;
       await api('DELETE', `/api/clients/${S.client.id}/periods/${b.dataset.delPeriod}`);
       await selectClient(S.client.id); toast('Period deleted'); render();
     }));
@@ -1451,6 +1498,7 @@
     else if (act === 'rename-client') renameClientModal();
     else if (act === 'sel-prio') { S.result.recs.forEach((r) => { r.selected = r.done ? false : r.defaultSelected; const d = !r.done && (S.period.decisions || {})[r.key]; if (d) delete d.s; }); syncLinked(); saveDecisions(); rerenderView(); }
     else if (act === 'mark-done') markBatchDone();
+    else if (act === 'applied-history') appliedHistory();
     else if (act === 'pending-discard') saveDone({ pending: null }, 'OK: those changes stay open');
     else if (act === 'sel-none') { S.result.recs.forEach((r) => { r.selected = false; }); saveDecisions(); rerenderView(); }
   });

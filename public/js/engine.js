@@ -754,7 +754,16 @@
     model.targets.forEach((t) => { if (t.kind !== 'keyword' || t.state !== 'enabled') return; if (!ownKeywords.has(t.adGroupId)) ownKeywords.set(t.adGroupId, new Set()); ownKeywords.get(t.adGroupId).add(singular(t.keywordText)); });
 
     const recs = []; let rid = 0;
-    const add = (r) => { r.id = 'r' + (++rid); r.key = [r.category, r.campaignId || r.campaignName || '', r.adGroupId || '', r.target, r.field].join('|'); r.original = r.proposed; if (r.selected === undefined) r.selected = r.priority !== 'low'; r.defaultSelected = r.selected; recs.push(r); return r; };
+    // One ad group can hold the same keyword as exact, phrase and broad: each is its own change, so its ID (or
+    // match type) is part of the key. oldKey is how it was saved before; shared = that key fits several keywords.
+    const sameText = new Map(); const textKey = (e) => `${e.adGroupId}|${nk(e.keywordText)}`;
+    model.targets.concat((bulk.sb && bulk.sb.entities) || []).forEach((e) => { if (e.entity === 'Keyword') sameText.set(textKey(e), (sameText.get(textKey(e)) || 0) + 1); });
+    const add = (r) => { r.id = 'r' + (++rid); r.key = [r.category, r.campaignId || r.campaignName || '', r.adGroupId || '', r.target, r.field].join('|');
+      if (/^(bid|sbBid|sbPause)$/.test(r.category)) {
+        const e = r.entityRef; const own = e ? e.keywordId || e.targetId : r.kw && r.kw.matchType.toLowerCase();
+        if (own) { r.oldKey = r.key; r.key += '|#' + own; r.shared = !e || sameText.get(textKey(e)) > 1; }
+      }
+      r.original = r.proposed; if (r.selected === undefined) r.selected = r.priority !== 'low'; r.defaultSelected = r.selected; recs.push(r); return r; };
 
     // ---- 1. Harvest converting search terms
     // Needs harvestMinOrders orders (default 2). One-order terms are listed, unticked, as candidates:

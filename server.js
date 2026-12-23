@@ -236,7 +236,7 @@ app.get('/api/clients/:cid/periods', wrap(async (req, res) => {
     if (index[id]) { out.push(index[id]); continue; }
     try { const p = await readPeriod(req.params.cid, id); out.push(meta(p)); } catch { /* skip corrupt */ }
   }
-  out.sort((a, b) => String(b.end || b.uploadedAt).localeCompare(String(a.end || a.uploadedAt)));
+  out.sort((a, b) => String(b.uploadedAt).localeCompare(String(a.uploadedAt))); // the newest upload first, whatever dates it covers
   res.json(out);
 }));
 const meta = (p) => ({ id: p.id, label: p.label, start: p.start, end: p.end, uploadedAt: p.uploadedAt, files: p.files, summary: p.summary || null });
@@ -270,6 +270,35 @@ app.post('/api/clients/:cid/periods', adminOnly, wrap(async (req, res) => {
   if (b.sb && Array.isArray(b.sb.rows) && b.sb.rows.length && b.sb.startDate) await addReport(req.params.cid, { type: 'sb', fileName: b.sb.fileName, start: b.sb.startDate, end: b.sb.endDate, currency: b.sb.currency, format: b.sb.format, account: b.sb.account, rows: b.sb.rows, periodId: p.id, uploadedAt: p.uploadedAt });
   });
   res.json(meta(p));
+}));
+/** Uploads marked done before each change was stored in full: rebuild what it was from its key and that bulk file. */
+function describeChange(p, k, v) {
+  const id = (k.match(/\|#([^|]*)$/) || [])[1] || ''; const parts = k.replace(/\|#[^|]*$/, '').split('|'); const field = parts.pop(); const [y, cid, gid] = parts; const t = parts.slice(3).join('|');
+  const sb = (p.bulk.sb && p.bulk.sb.entities) || []; const all = (/^sb/.test(y) ? sb : p.bulk.entities) || [];
+  const camp = all.find((e) => e.entity === 'Campaign' && e.campaignId === cid) || {}; const group = gid ? all.find((e) => e.entity === 'Ad Group' && e.adGroupId === gid) || {} : {};
+  const same = all.filter((e) => e.adGroupId === gid && (e.entity === 'Keyword' ? e.keywordText : e.entity === 'Product Targeting' ? e.resolvedExpression || e.expression : null) === t && (!id || id === e.keywordId || id === e.targetId));
+  const pl = y === 'placement' && all.find((e) => e.entity === 'Bidding Adjustment' && e.campaignId === cid && String(e.placement).replace(/^Placement\s*/i, '') === t);
+  let f = null;
+  if (field === 'State') f = 'enabled';
+  else if (field === 'Bid' && y !== 'harvest' && same.length === 1) f = same[0].bid || group.defaultBid || null;
+  else if (y === 'budget') f = camp.budget; else if (y === 'strategy') f = camp.strategy; else if (pl) f = pl.percentage;
+  return { k, v, y, c: camp.campaignName || cid, g: group.adGroupName || '', t, tt: '', f, u: field === 'Bid' || field === 'Daily Budget' ? '$' : field === 'Percentage' ? '%' : '' };
+}
+/** Every upload to Amazon that was marked done, from all bulk files of this client, newest first. */
+app.get('/api/clients/:cid/applied', adminOnly, wrap(async (req, res) => {
+  if (!validId(req.params.cid)) throw notFound();
+  let files = []; try { files = await fsp.readdir(periodDir(req.params.cid)); } catch { /* none */ }
+  const out = [];
+  for (const f of files.filter((x) => x.endsWith('.json.gz'))) {
+    let p; try { p = await readPeriod(req.params.cid, f.replace('.json.gz', '')); } catch { continue; }
+    (p.batches || []).forEach((b) => {
+      const open = new Set(b.keys || []); // changes un-marked one by one leave the list
+      const items = b.items ? b.items.filter((x) => open.has(x.k)).map((x) => (x.y ? x : describeChange(p, x.k, x.v))) : (b.keys || []).map((k) => describeChange(p, k, ((p.done || {})[k] || {}).v));
+      out.push({ id: b.id, at: b.at, doneAt: b.doneAt || b.at, file: b.file || '', n: items.length, periodId: p.id, uploadedAt: p.uploadedAt, start: p.start, end: p.end, items });
+    });
+  }
+  out.sort((a, b) => String(b.doneAt).localeCompare(String(a.doneAt)));
+  res.json(out);
 }));
 app.patch('/api/clients/:cid/periods/:pid', adminOnly, wrap(async (req, res) => {
   if (!validId(req.params.cid) || !validId(req.params.pid)) throw notFound();
