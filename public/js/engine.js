@@ -935,7 +935,9 @@
         const e = r.entityRef; const own = e ? e.keywordId || e.targetId : r.kw && r.kw.matchType.toLowerCase();
         if (own) { r.oldKey = r.key; r.key += '|#' + own; r.shared = !e || sameText.get(textKey(e)) > 1; }
       }
-      r.original = r.proposed; if (r.selected === undefined) r.selected = r.priority !== 'low'; r.defaultSelected = r.selected; recs.push(r); return r; };
+      r.original = r.proposed; if (r.selected === undefined) r.selected = r.priority !== 'low'; r.defaultSelected = r.selected;
+      if (typeof r.current === 'number' && typeof r.proposed === 'number' && (/^increase/i.test(r.action) ? r.proposed <= r.current : /^(decrease|reduce)/i.test(r.action) && r.proposed >= r.current)) return r; // a limit turned it around: leave it alone
+      recs.push(r); return r; };
 
     // ---- The plan's own dates, waiting time and what earlier changes did
     const keyOf = (category, cid, gid, target, field, own) => [category, cid || '', gid || '', target, field].join('|') + (own ? '|#' + own : '');
@@ -1179,6 +1181,14 @@
         }
       });
     });
+    // Searches that move into an Exact campaign bring their cost along: its budget has to hold them (see the budgets)
+    const moving = new Map();
+    recs.forEach((r) => {
+      if (r.category !== 'harvest') return;
+      r.perDay = Math.max(r.m.spend, r.m.clicks * r.proposed * 0.85) / Math.max(1, termDays); if (!r.selected) return;
+      const home = harvestHome(model, r.campaignName, HARVEST_SUFFIX); if (!home.campaign) return;
+      const x = moving.get(home.campaign.id) || { n: 0, cost: 0, sales: 0 }; x.n++; x.cost += r.perDay; x.sales += r.m.sales / Math.max(1, termDays); moving.set(home.campaign.id, x);
+    });
     const harvested = new Set(recs.filter((r) => r.isolation).map((r) => `${r.adGroupId}|${r.target}`));
 
     // ---- 2. Negate wasted search terms
@@ -1344,7 +1354,7 @@
       const right = Math.round((100 + setting) * clamp(m.cpc && cm.cpc ? (cvP / m.cpc) / (cvC / cm.cpc) : 1, 0.3, 3) - 100);
       let np = null; let reason = ''; let pr = 'medium'; let impact = { type: 'neutral', value: 0 };
       if (m.orders >= 1 && m.acos <= T1 * 0.8 && m.acos < cm.acos && right >= cur + 5) {
-        if (bulkN < 7) return; // a few days are chance
+        if (bulkN < 7 || cur >= S.placementMaxPct) return; // a few days are chance; a boost over the maximum stays as it is
         np = Math.min(S.placementMaxPct, cur + 25, right);
         reason = `${label} converts at ${fmtP(m.acos)} ACOS (campaign: ${fmtP(cm.acos)}). Bid up on this placement.`;
         pr = m.orders >= 2 ? 'high' : 'medium'; impact = { type: 'growth', value: m.sales * 0.15 * 14 / bulkN };
@@ -1376,13 +1386,25 @@
       if (c.state !== 'enabled') return;
       const cs = campaignStats.find((x) => x.id === c.id); const T1 = tOf(c.name); const bm = cs.m;
       const what = { category: 'budget', campaignName: c.name, campaignId: c.id, target: 'Daily budget', targetType: 'Campaign' };
-      const early = P && useCampRows && cs.util >= S.budgetCapUtil / 100 && tooNew(cs.line, null, P.stFresh, stDaysSet, { days: 7 }, what);
-      if (early || (P && cs.line.last && (P.stFresh || P.bulkEnd || '') < addDays(cs.line.last.d, 7))) { /* the last budget change is still being tested */ } else if (cs.util >= S.budgetCapUtil / 100 && bm.orders >= 1 && bm.acos <= T1 && cs.days >= Math.min(days, 3)) { // one or two days are no average
+      const mv = moving.get(c.id); const room = mv ? Math.ceil((cs.avgDaily + mv.cost) * 1.2) : 0;
+      const early = !(room > c.budget) && P && useCampRows && cs.util >= S.budgetCapUtil / 100 && tooNew(cs.line, null, P.stFresh, stDaysSet, { days: 7 }, what);
+      const lw = P && useCampRows ? lately(campRows.get(nk(c.name)) || [], periodEnd) : null; const turned = lw && (aboveTarget(lw.m, T1) || !lw.m.sales) && belowBreakEven(lw.m, c.name, T1) >= 0.6; // good on average, but not in the newest two weeks
+      if (room > c.budget) {
+        add({ category: 'budget', priority: 'high', campaignName: c.name, campaignId: c.id, entityRef: c, target: 'Daily budget', targetType: 'Campaign',
+          current: c.budget, proposed: room, unit: '$', field: 'Daily Budget', action: 'Increase daily budget',
+          reason: `${mv.n === 1 ? 'One search that costs' : `${mv.n} searches that cost`} about ${fmt$(mv.cost)} a day ${mv.n === 1 ? 'moves' : 'move'} into this campaign, and it already spends ${fmt$(cs.avgDaily)} a day. With the old budget it would stop during the day.`,
+          impact: { type: 'growth', value: mv.sales * 14 * clamp((cs.avgDaily + mv.cost - c.budget) / Math.max(0.01, mv.cost), 0, 1) }, m: bm });
+      } else if (early || (P && cs.line.last && (P.stFresh || P.bulkEnd || '') < addDays(cs.line.last.d, 7))) { /* the last budget change is still being tested */ } else if (cs.util >= S.budgetCapUtil / 100 && bm.orders >= 1 && bm.acos <= T1 && !turned && cs.days >= Math.min(days, 3)) { // one or two days are no average
         const nbud = Math.ceil(c.budget * (bm.acos <= T1 * 0.6 ? 1.5 : 1.25));
         add({ category: 'budget', priority: 'high', campaignName: c.name, campaignId: c.id, entityRef: c, target: 'Daily budget', targetType: 'Campaign',
           current: c.budget, proposed: nbud, unit: '$', field: 'Daily Budget', action: 'Increase daily budget',
           reason: `Spending ${fmtP(cs.util)} of budget on average${cs.cappedDays !== null ? ` (${cs.cappedDays} of ${cs.days} days at or near the cap)` : ''} at a profitable ${fmtP(bm.acos)} ACOS. It is losing sales when the budget runs out.`,
           impact: { type: 'growth', value: bm.sales * (nbud / c.budget - 1) * 0.6 * 14 / Math.max(1, cs.days) }, m: bm });
+      } else if (cs.util >= S.budgetCapUtil / 100 && turned && bm.acos <= T1 * 1.5) {
+        add({ category: 'budget', priority: 'low', selected: false, campaignName: c.name, campaignId: c.id, entityRef: c, target: 'Daily budget', targetType: 'Campaign',
+          current: c.budget, proposed: c.budget, unit: '$', field: 'Daily Budget', action: 'Hold budget, fix efficiency first',
+          reason: `The budget runs out, but the last 14 days ${lw.m.sales ? `run at ${fmtP(lw.m.acos)} ACOS` : 'brought no sales'}. Don't add budget until that is back within the target.`,
+          impact: { type: 'neutral', value: 0 }, m: bm, infoOnly: true });
       } else if (cs.util >= S.budgetCapUtil / 100 && bm.acos > T1 * 1.5) {
         add({ category: 'budget', priority: 'low', selected: false, campaignName: c.name, campaignId: c.id, entityRef: c, target: 'Daily budget', targetType: 'Campaign',
           current: c.budget, proposed: c.budget, unit: '$', field: 'Daily Budget', action: 'Hold budget, fix efficiency first',
@@ -1412,7 +1434,7 @@
     const prodKey = (a) => String(a.asin || a.sku).toUpperCase();
     const prods = new Map(); model.ads.forEach((a) => { const k = prodKey(a); if (!prods.has(k)) prods.set(k, { m: emptyM(), groups: 0 }); const x = prods.get(k); addM(x.m, a.m); if (a.m.clicks) x.groups++; }); prods.forEach((x) => derive(x.m));
     const noSale = (x) => !x.m.orders && x.groups > 1 && x.m.spend >= accountAov * aimOf('') * 2 && belowBreakEven(x.m, '') >= 0.95;
-    const adsOff = new Map(); // ad group -> product ads this plan pauses: one always stays on
+    const adsOff = new Map(); const pausedAds = new Set(); // ad group -> product ads this plan pauses: one always stays on
     model.ads.slice().sort((a, b) => b.m.spend - a.m.spend).forEach((a) => {
       if (a.state !== 'enabled') return;
       const ac = spC.find((x) => x.id === a.campaignId); if (ac && ac.state !== 'enabled') return;
@@ -1421,7 +1443,7 @@
       const bad = (a.m.orders === 0 && a.m.spend >= cpa * 2) || (a.m.orders > 0 && a.m.acos > Math.max(T1 * 2.5, W * 1.5) && a.m.spend >= cpa * 3);
       const all = prods.get(prodKey(a)); const nowhere = !bad && a.m.clicks > 0 && noSale(all);
       if (!bad && !nowhere) return;
-      const off = adsOff.get(g.id) || 0; if (off + 1 >= g.ads.filter((x) => x.state === 'enabled').length) return; adsOff.set(g.id, off + 1);
+      const off = adsOff.get(g.id) || 0; if (off + 1 >= g.ads.filter((x) => x.state === 'enabled').length) return; adsOff.set(g.id, off + 1); pausedAds.add(a);
       add({ category: 'productAd', priority: a.m.spend >= cpa * 4 ? 'high' : 'medium', campaignName: a.campaignName, adGroupName: a.adGroupName, campaignId: a.campaignId, adGroupId: a.adGroupId, entityRef: a,
         target: `${a.sku}${a.asin ? ' · ' + a.asin : ''}`, targetType: 'Product ad', current: 'enabled', proposed: 'paused', unit: '', field: 'State',
         action: 'Pause product ad in this ad group',
@@ -1437,14 +1459,14 @@
     if (P || !useWin) {
       const daily = Math.max(1, spC.reduce((a, c) => a + ((campaignStats.find((x) => x.id === c.id) || {}).avgDaily || 0), 0));
       const on = (id) => { const c = campById.get(id); return !!c && c.state === 'enabled'; }; const liveGroup = (id) => { const g = model.adGroups.get(id); return !!g && g.state === 'enabled' && on(g.campaignId); };
-      const liveAds = model.ads.filter((a) => a.state === 'enabled' && liveGroup(a.adGroupId)); const nameOf = (a) => a.sku || a.asin;
+      const liveAds = model.ads.filter((a) => a.state === 'enabled' && !pausedAds.has(a) && liveGroup(a.adGroupId)); const nameOf = (a) => a.sku || a.asin;
       const canShow = (a) => !a.eligibility || !/ineligible|not eligible/i.test(a.eligibility);
       const alone = liveAds.filter((a) => model.adGroups.get(a.adGroupId).ads.filter((x) => x.state === 'enabled').length === 1); // products with a place of their own
       const homeOf = (a) => { const l = alone.filter((x) => nameOf(x) === nameOf(a) || (a.asin && x.asin === a.asin)); return l.find((x) => x.m.impressions || nameOf(x) === nameOf(a)) || l[0] || null; };
       const had = (a) => (prods.get(prodKey(a)) || { m: a.m }).m.clicks; const given = new Set(); // products that got a campaign of their own in this plan
       const waits = new Set(waiting.map((w) => `${w.adGroupId || ''}|${w.target}`));
       const seen = (t, c) => (P && P.kw ? between(targetRows(t, c.name), addDays(P.kwEnd, -(S.planBidDays - 1)), P.kwEnd).m : (useTg && tgCamps.has(nk(c.name)) && (tgById.get(t.keywordId || t.targetId) || tgByKey.get(tKey(c.name, t.adGroupName, t.text, t.kind === 'keyword' ? t.matchType : '-')))) || t.m);
-      const adsOf = (g) => g.ads.filter((a) => a.state === 'enabled').map((a) => ({ sku: a.sku, asin: a.asin }));
+      const adsOf = (g) => g.ads.filter((a) => a.state === 'enabled' && !pausedAds.has(a)).map((a) => ({ sku: a.sku, asin: a.asin }));
       const itemOf = (t, bid) => (t.kind === 'keyword' ? { text: t.keywordText, match: t.matchType.toLowerCase(), bid } : { text: t.text, expression: t.expression, bid });
       const sumM = (l) => derive(l.reduce((a, m) => addM(a, m), emptyM())); const quote = (l) => [...new Set(l)].map((x) => `"${x}"`).join(', ');
       const ideas = [];
@@ -2125,6 +2147,10 @@
     harvest.forEach((r) => { const k = `${r.adGroupId}|${isAsin(r.target) ? 'asin' : 'kw'}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); });
     const portfolioOf = (id) => { const c = result._model.campaigns.find((x) => x.id === id); return (c && c.row && c.row.portfolioId) || ''; };
     const homes = new Map(); let nC = 0; let nG = 0; const written = new Set();
+    // products paused in the same upload don't come along; the budget of a new campaign holds the searches that move in
+    const pausedIn = new Set(selectedRecs.filter((r) => r.category === 'productAd' && r.proposed === 'paused' && r.entityRef).map((r) => `${r.adGroupId}|${r.entityRef.sku || r.entityRef.asin}`));
+    const adsFrom = (r) => { const l = r.sourceSkus || []; const on = l.filter((x) => !pausedIn.has(`${r.adGroupId}|${x.sku || x.asin}`)); return on.length ? on : l; };
+    const costOf = (name) => harvest.filter((r) => nk(r.campaignName) === nk(name)).reduce((a, r) => a + (r.perDay || 0), 0);
     groups.forEach((list) => {
       const src = list[0]; const asin = isAsin(src.target); const hk = nk(src.campaignName);
       if (!homes.has(hk)) {
@@ -2132,7 +2158,7 @@
         if (h.campaign) h.id = h.campaign.id;
         else {
           h.id = `PAMZ-C${++nC}-${today}`;
-          const c = blank(); Object.assign(c, { Entity: ent('Campaign'), Operation: V.create, 'Campaign ID': h.id, 'Campaign Name': h.name, 'Portfolio ID': portfolioOf(src.campaignId), 'Start Date': today, 'Targeting Type': V.manual, State: 'enabled', 'Daily Budget': S.harvestBudget, 'Bidding Strategy': V.downOnly }); rows.push(c);
+          const c = blank(); Object.assign(c, { Entity: ent('Campaign'), Operation: V.create, 'Campaign ID': h.id, 'Campaign Name': h.name, 'Portfolio ID': portfolioOf(src.campaignId), 'Start Date': today, 'Targeting Type': V.manual, State: 'enabled', 'Daily Budget': Math.max(S.harvestBudget, Math.ceil(costOf(src.campaignName) * 1.2)), 'Bidding Strategy': V.downOnly }); rows.push(c);
         }
       }
       const home = homes.get(hk);
@@ -2147,7 +2173,7 @@
         const avgBid = r2(list.reduce((x, r) => x + num(r.proposed), 0) / list.length);
         const g = blank(); Object.assign(g, { Entity: ent('Ad Group'), Operation: V.create, 'Campaign ID': home.id, 'Ad Group ID': agid, 'Ad Group Name': taken ? `${agName.slice(0, 240)} ${today}` : agName, State: 'enabled', 'Ad Group Default Bid': avgBid }); rows.push(g);
       }
-      if (!old || !old.ads.some((a) => a.state === 'enabled')) (src.sourceSkus || []).forEach((x) => { const a = blank(); Object.assign(a, { Entity: ent('Product Ad'), Operation: V.create, 'Campaign ID': home.id, 'Ad Group ID': agid, State: 'enabled', SKU: x.sku }); if (!x.sku && has('ASIN')) a.ASIN = x.asin; rows.push(a); });
+      if (!old || !old.ads.some((a) => a.state === 'enabled')) adsFrom(src).forEach((x) => { const a = blank(); Object.assign(a, { Entity: ent('Product Ad'), Operation: V.create, 'Campaign ID': home.id, 'Ad Group ID': agid, State: 'enabled', SKU: x.sku }); if (!x.sku && has('ASIN')) a.ASIN = x.asin; rows.push(a); });
       list.forEach((r) => {
         const wk = `${agid}|${nk(r.target)}`; if (written.has(wk)) return; written.add(wk);
         const k = blank();

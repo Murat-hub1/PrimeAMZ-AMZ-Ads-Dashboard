@@ -896,7 +896,7 @@
       <button class="btn" data-act="export-plan">${icon('file')} Export plan (.xlsx)</button>
       ${admin ? `<button class="btn" data-act="preview">${icon('eye')} Preview bulk rows</button><button class="btn primary" data-act="download">${icon('download')} Download bulk file</button>` : ''}
     </div>
-    <p class="small muted" style="margin-top:14px">Harvested keywords go into one manual Exact campaign per source campaign (${money(r.settings.harvestBudget, 0)} a day, same products). New campaigns are only created once you upload the bulk file in Amazon Ads. Check the values before you do.</p>`;
+    <p class="small muted" style="margin-top:14px">Harvested keywords go into one manual Exact campaign per source campaign (at least ${money(r.settings.harvestBudget, 0)} a day, same products). New campaigns are only created once you upload the bulk file in Amazon Ads. Check the values before you do.</p>`;
   }
   /** When the plan is empty, say why: the usual causes are paused campaigns or reports that don't match the bulk file. */
   function emptyPlanWhy() {
@@ -1657,7 +1657,7 @@
     ['negConfidence', 'Negative: confidence', '%', 'How sure the data must be that a term converts below break-even (for target ACOS at its own cost per click) before it is negated. 80% ≈ spend of 1.6x one allowed sale with no order; 90% ≈ 2.3x.'],
     ['harvestMinOrders', 'Harvest: minimum orders', '', 'Orders a search term needs before it moves into a manual Exact campaign. One sale is often chance.'],
     ['harvestMaxAcosMultiple', 'Harvest: max ACOS', 'x target', 'Only harvest terms with ACOS at or below this multiple of target.'],
-    ['harvestBudget', 'New campaign daily budget', '$', 'Budget for each new campaign. Test campaigns can start lower.'],
+    ['harvestBudget', 'New campaign daily budget', '$', 'Budget for each new campaign. Test campaigns can start lower, Exact campaigns get more when their searches need it.'],
     ['lowImpressions', 'Low-visibility threshold', 'impr.', 'Targets under this many impressions per period get a small bid raise.'],
     ['budgetCapUtil', 'Budget-capped at', '%', 'Average daily spend ÷ budget at or above this counts as budget-capped.'],
     ['placementMaxPct', 'Max placement adjustment', '%', 'Upper limit for placement bid boosts.'],
