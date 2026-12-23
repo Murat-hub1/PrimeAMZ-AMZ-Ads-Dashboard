@@ -200,6 +200,7 @@ app.post('/api/clients/:cid/periods', adminOnly, wrap(async (req, res) => {
   // the period's reports also go into the client's report history
   await lock(req.params.cid, async () => {
   if (p.st && p.st.rows && p.st.rows.length && p.st.startDate) await addReport(req.params.cid, { type: 'sp', fileName: p.files.st || p.st.fileName, start: p.st.startDate, end: p.st.endDate, currency: p.st.currency, format: p.st.format, account: p.st.account, rows: p.st.rows, periodId: p.id, uploadedAt: p.uploadedAt });
+  if (b.tg && Array.isArray(b.tg.rows) && b.tg.rows.length && b.tg.startDate) await addReport(req.params.cid, { type: 'tg', fileName: b.tg.fileName, start: b.tg.startDate, end: b.tg.endDate, currency: b.tg.currency, format: 'unified', account: b.tg.account, rows: b.tg.rows, periodId: p.id, uploadedAt: p.uploadedAt });
   if (b.sb && Array.isArray(b.sb.rows) && b.sb.rows.length && b.sb.startDate) await addReport(req.params.cid, { type: 'sb', fileName: b.sb.fileName, start: b.sb.startDate, end: b.sb.endDate, currency: b.sb.currency, format: b.sb.format, account: b.sb.account, rows: b.sb.rows, periodId: p.id, uploadedAt: p.uploadedAt });
   });
   res.json(meta(p));
@@ -226,7 +227,7 @@ app.delete('/api/clients/:cid/periods/:pid', adminOnly, wrap(async (req, res) =>
 // ---------------------------------------------------------------- report history
 // Per client: SP search term and SB reports by date, uploaded with a period or on their own.
 // Used for the 7/14/30/60/90-day analysis windows and the timeline.
-const REPORT_TYPES = ['sp', 'sb'];
+const REPORT_TYPES = ['sp', 'sb', 'tg']; // tg: Amazon's new Targeting report (keyword / target level)
 // one writer at a time per client, so parallel uploads can't lose index entries
 const locks = new Map();
 function lock(cid, fn) { const prev = locks.get(cid) || Promise.resolve(); const run = prev.then(fn, fn); locks.set(cid, run.catch(() => {})); return run; }
@@ -238,6 +239,7 @@ const cleanRows = (rows) => rows.filter((r) => r && r.m && typeof r.m === 'objec
     targeting: String(r.targeting || ''), matchType: String(r.matchType || '-'), term: String(r.term || ''),
     m: { impressions: +r.m.impressions || 0, clicks: +r.m.clicks || 0, spend: +r.m.spend || 0, sales: +r.m.sales || 0, orders: +r.m.orders || 0, units: +r.m.units || 0 } };
   if (r.campaignId) o.campaignId = String(r.campaignId); if (r.adGroupId) o.adGroupId = String(r.adGroupId);
+  if (r.targetId) o.targetId = String(r.targetId); if (r.sb === true) o.sb = true;
   if (r.x && typeof r.x === 'object') o.x = { ntbOrders: +r.x.ntbOrders || 0, ntbSales: +r.x.ntbSales || 0, dpv: +r.x.dpv || 0, tosW: +r.x.tosW || 0 };
   return o;
 });
@@ -298,7 +300,7 @@ app.post('/api/clients/:cid/reports', adminOnly, wrap(async (req, res) => {
   if (!validId(req.params.cid)) throw notFound();
   const list = await readClients(); if (!list.find((x) => x.id === req.params.cid)) throw notFound('Client not found');
   const b = req.body || {};
-  if (!REPORT_TYPES.includes(b.type)) throw Object.assign(new Error('Report type must be sp or sb'), { status: 400 });
+  if (!REPORT_TYPES.includes(b.type)) throw Object.assign(new Error('Report type must be sp, sb or tg'), { status: 400 });
   if (!isDate(b.start) || !isDate(b.end) || b.start > b.end) throw Object.assign(new Error('The report needs a start and end date'), { status: 400 });
   if (!Array.isArray(b.rows) || !b.rows.length) throw Object.assign(new Error('The report has no rows'), { status: 400 });
   const m = await lock(req.params.cid, async () => {
