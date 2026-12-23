@@ -1185,27 +1185,7 @@
     return `<div class="grid g-main">
       <div class="card"><div class="card-h"><h3>Upload data for ${esc(S.client.name)}</h3><span class="spacer"></span>${seg}</div><div class="card-b">${body}</div></div>
       ${side}
-    </div>${checkCard()}${historyCard()}`;
-  }
-  /** Drop any file to see whether Amazon's bulk upload will accept it. */
-  function checkCard() {
-    const c = S.check;
-    let res = '';
-    if (c) {
-      const sheets = c.sheets.filter((x) => x.changes);
-      res = `<div class="check-res ${c.ok ? 'ok' : 'bad'}">
-        <div class="check-head">${icon(c.ok ? 'check' : 'alert')}<div><b>${esc(c.fileName)}</b><span>${c.ok ? `Ready for Amazon: ${c.sheets.reduce((a, x) => a + x.changes, 0)} change rows${c.warnings.length ? ', with notes below' : ''}.` : c.kind === 'st' || c.kind === 'sb' ? 'Not a bulk file. Amazon will reject it.' : c.kind === 'none' && !c.errors.length ? 'Nothing to upload: no row has an Operation.' : 'Amazon will reject this file. Fix the items below.'}</span></div></div>
-        ${c.errors.length ? `<ul class="check-list bad">${c.errors.slice(0, 15).map((e) => `<li>${esc(e)}</li>`).join('')}</ul>` : ''}
-        ${sheets.length ? `<div class="check-sheets">${sheets.map((x) => `<div><b>${esc(x.name)}</b>${Object.entries(x.counts).map(([k, n]) => `<span class="tag neutral">${esc(k)}: ${n}</span>`).join('')}</div>`).join('')}</div>` : ''}
-        ${c.warnings.length ? `<ul class="check-list">${c.warnings.slice(0, 6).map((e) => `<li>${esc(e)}</li>`).join('')}</ul>` : ''}
-      </div>`;
-    }
-    return `<div class="card mt"><div class="card-h"><h3>${icon('check').replace('<svg', '<svg width="16" height="16" style="color:var(--brand)"')} Check a file before uploading to Amazon</h3><span class="sub">Catches the errors Amazon's bulk upload reports, such as a report uploaded instead of the bulk file</span></div>
-      <div class="card-b"><div class="check-wrap"><label class="drop slim" data-check-drop><input type="file" accept=".xlsx,.xls,.csv" data-check><div class="ic">${icon('file')}</div><h4>Drop the file you are about to upload</h4><p>Checked in your browser. Nothing is saved.</p></label>${res}</div></div></div>`;
-  }
-  async function runCheck(file) {
-    try { const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true }); S.check = E.checkBulkFile(XLSX, wb, file.name); } catch (e) { S.check = { ok: false, kind: 'none', fileName: file.name, sheets: [], errors: ['Could not read the file: ' + e.message], warnings: [] }; }
-    rerenderView();
+    </div>${historyCard()}`;
   }
   function pUpload() {
     $$('[data-upmode]').forEach((b) => b.addEventListener('click', () => { S.upload.mode = b.dataset.upmode; rerenderView(); }));
@@ -1215,8 +1195,6 @@
       z.addEventListener('dragleave', () => z.classList.remove('over'));
       z.addEventListener('drop', async (e) => { e.preventDefault(); z.classList.remove('over'); for (const f of [...e.dataTransfer.files]) await readFile(f, true); rerenderView(); });
     });
-    const ci = $('[data-check]'); if (ci) ci.addEventListener('change', () => { if (ci.files[0]) runCheck(ci.files[0]); });
-    const cz = $('[data-check-drop]'); if (cz) { cz.addEventListener('dragover', (e) => { e.preventDefault(); cz.classList.add('over'); }); cz.addEventListener('dragleave', () => cz.classList.remove('over')); cz.addEventListener('drop', (e) => { e.preventDefault(); cz.classList.remove('over'); if (e.dataTransfer.files[0]) runCheck(e.dataTransfer.files[0]); }); }
     const lab = $('#upLabel'); if (lab) lab.addEventListener('input', () => { S.upload.label = lab.value; });
     ['upStart', 'upEnd'].forEach((id) => { const el = $('#' + id); if (el) el.addEventListener('change', () => { S.upload[id === 'upStart' ? 'start' : 'end'] = el.value; }); });
     const go = $('#upGo'); if (go) go.addEventListener('click', savePeriod);
