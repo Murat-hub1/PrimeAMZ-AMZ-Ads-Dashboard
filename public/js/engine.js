@@ -102,6 +102,8 @@
     let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/); if (m) return `${m[1]}-${m[2]}-${m[3]}`;
     m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/); if (m) { const y = m[3].length === 2 ? '20' + m[3] : m[3]; return `${y}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`; }
     m = s.match(/^(\d{4})(\d{2})(\d{2})$/); if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+    m = s.match(/^([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})$/); // "Dec 16, 2026"
+    if (m) { const mo = 'janfebmaraprmayjunjulaugsepoctnovdec'.indexOf(m[1].toLowerCase()) / 3 + 1; if (mo >= 1) return `${m[3]}-${String(mo).padStart(2, '0')}-${m[2].padStart(2, '0')}`; }
     const d = new Date(s); return isNaN(d) ? '' : d.toISOString().slice(0, 10);
   }
   const daysBetween = (a, b) => Math.round((new Date(b) - new Date(a)) / 86400000) + 1;
@@ -141,10 +143,52 @@
     const sheetName = wb.SheetNames[0];
     const { headers, rows } = sheetRows(XLSX, wb.Sheets[sheetName]);
     const hs = headers.map(normKey);
+    if (hs.includes('search term') && hs.includes('total cost') && hs.some((h) => /^(date range|date|day|start date)$/.test(h))) return parseUnifiedST(headers, rows, fileName);
     const isSB = hs.some((h) => SB_HINT.test(h)) || /sponsored[_ ]?brands/i.test(sheetName) || /sponsored[_ ]?brands/i.test(fileName || '');
     if (isSB && (hs.includes('targeting') || hs.includes('keyword text') || hs.includes('customer search term'))) return parseSBReport(headers, rows, fileName);
     if (hs.includes('customer search term')) return parseSearchTerms(headers, rows, fileName);
     throw new Error(`"${fileName}" is not a recognised file. Upload an Amazon Ads bulk file (with a "Sponsored Products Campaigns" sheet), a Sponsored Products Search Term report or a Sponsored Brands Keyword / Search Term report.`);
+  }
+
+  /**
+   * Amazon's new "Search term" report (2026): one file for Sponsored Products and Sponsored Brands, with
+   * Campaign / Ad group IDs, a "Date range" per row, promoted vs halo sales and new-to-brand. It has no
+   * Targeting or Match type column. Sponsored Brands rows are the ones with new-to-brand / detail-page-view
+   * values (Sponsored Products rows leave those cells empty).
+   * Returns the SP part as a search term report, with the SB part in .sb.
+   */
+  function parseUnifiedST(headers, rows, fileName) {
+    const p = picker(headers);
+    const id = (v) => String(v === undefined || v === null ? '' : v).replace(/^="?|"$/g, '').replace(/"/g, '').trim();
+    const sp = []; const sb = []; const accounts = new Set(); let currency = '';
+    rows.forEach((r) => {
+      // rows without a search term (e.g. Sponsored Brands Store spotlight) still count in totals
+      const term = str(p(r, 'Search term')); if (!str(p(r, 'Campaign name'))) return;
+      // "Date range" per row, or one day per row when the report is made with a Date / Day column
+      const range = str(p(r, 'Date range')).split(/\s+[-–]\s+/);
+      const day = p(r, 'Date', 'Day', 'Start date');
+      const date = range[0] ? toDateStr(range[0]) : toDateStr(day); const endDate = range[0] ? toDateStr(range[1] || range[0]) : toDateStr(p(r, 'End date') || day);
+      const acct = str(p(r, 'Advertiser account name')); if (acct) accounts.add(acct);
+      currency = currency || str(p(r, 'Budget currency'));
+      const isSB = str(p(r, 'Purchases (new to brand)')) !== '' || str(p(r, 'Detail page views')) !== '' || str(p(r, 'Sales (new to brand)')) !== '';
+      const row = {
+        date, endDate,
+        campaignName: str(p(r, 'Campaign name')), adGroupName: str(p(r, 'Ad group name')),
+        campaignId: id(p(r, 'Campaign ID')), adGroupId: id(p(r, 'Ad group ID')),
+        // optional columns: when the report is made with them, keyword-level decisions use the report too
+        targeting: str(p(r, 'Targeting', 'Target', 'Keyword text', 'Keyword', 'Targeting expression')),
+        matchType: str(p(r, 'Match type', 'Keyword match type', 'Target match type')).toLowerCase() || '-',
+        term: term.toLowerCase(),
+        m: metricsFrom({ impressions: p(r, 'Impressions'), clicks: p(r, 'Clicks'), spend: p(r, 'Total cost'), sales: p(r, 'Sales'), orders: p(r, 'Purchases'), units: p(r, 'Units sold') }),
+        halo: num(p(r, 'Sales (halo)')),
+      };
+      if (isSB) { row.x = { ntbOrders: num(p(r, 'Purchases (new to brand)')), ntbSales: num(p(r, 'Sales (new to brand)')), dpv: num(p(r, 'Detail page views')), tosW: 0 }; sb.push(row); } else sp.push(row);
+    });
+    const range = (list) => { const d = list.flatMap((x) => [x.date, x.endDate]).filter(Boolean).sort(); return [d[0] || '', d[d.length - 1] || '']; };
+    const [a, b] = range(sp.concat(sb));
+    const account = [...accounts].join(', ');
+    const sbPart = sb.length ? { kind: 'sb', format: 'unified', fileName, rows: sb, startDate: a, endDate: b, currency, account, hasTerms: true } : null;
+    return { kind: 'st', format: 'unified', fileName, rows: sp, startDate: a, endDate: b, currency, account, sb: sbPart };
   }
 
   function parseSBReport(headers, rows, fileName) {
@@ -349,6 +393,7 @@
   function aggregateTerms(stRows, model) {
     const map = new Map();
     stRows.forEach((r) => {
+      if (!r.term) return; // spend Amazon could not tie to a search (counted in totals only)
       const key = `${r.campaignName}||${r.adGroupName}||${r.term}`;
       if (!map.has(key)) {
         const g = model.byName.get(`${nk(r.campaignName)}||${nk(r.adGroupName)}`) || model.byCamp.get(nk(r.campaignName));
@@ -410,6 +455,7 @@
   /** 'daily' when every row is one day, else 'summary' (one row covers the whole report range). */
   const oneDay = (r) => !!r.date && (!r.endDate || r.endDate === r.date);
   const granularityOf = (rows) => (rows.length && rows.filter(oneDay).length >= rows.length * 0.8 ? 'daily' : 'summary');
+  const termKey = (r) => [r.campaignName, r.adGroupName, r.term].map((x) => String(x || '').toLowerCase().replace(/\s+/g, ' ').trim()).join('|');
   const rowKey = (r) => [r.campaignName, r.adGroupName, r.targeting, r.matchType, r.term].map((x) => String(x || '').toLowerCase().trim()).join('|');
   /**
    * Merge report rows from several uploads into one set for [from, to], counting every day once.
@@ -422,7 +468,7 @@
    * returns {rows, coveredDays, reports, days, used: [{id, days}]}
    */
   function combineReports(reports, from, to) {
-    const list = reports.filter((r) => r.start && r.end).map((r) => Object.assign({}, r, { g: r.granularity || granularityOf(r.rows || []), span: daysBetween(r.start, r.end) }));
+    const list = reports.filter((r) => r.start && r.end).map((r) => Object.assign({}, r, { g: r.granularity || granularityOf(r.rows || []), span: daysBetween(r.start, r.end), noTgt: !(r.rows || []).some((x) => x.targeting) }));
     list.sort((a, b) => ((a.g === 'daily' ? 0 : 1) - (b.g === 'daily' ? 0 : 1)) || (a.g === 'daily' ? 0 : a.span - b.span) || String(b.uploadedAt || '').localeCompare(String(a.uploadedAt || '')));
     const owner = new Map();
     list.forEach((rep, i) => { for (let d = rep.start; d <= rep.end; d = addDays(d, 1)) if (!owner.has(d)) owner.set(d, i); });
@@ -431,6 +477,15 @@
     const pieces = new Map();
     const multi = list.some((rep) => rep.g !== 'daily' || (rep.rows || []).some((r) => !oneDay(r)));
     if (multi && list.length > 1) list.forEach((rep, i) => (rep.rows || []).forEach((r) => { const k = rowKey(r); if (!pieces.has(k)) pieces.set(k, []); const [a, b, n] = rowSpan(r, rep); pieces.get(k).push({ a, b, n, m: r.m, i }); }));
+    // Old reports name the keyword / target, the new combined report does not, so their rows cannot be
+    // matched one to one. Across the two formats the overlap is taken out per search term instead,
+    // shared over an old report's targeting rows in proportion to their numbers.
+    const mixed = list.some((x) => x.noTgt) && list.some((x) => !x.noTgt);
+    const byTerm = new Map(); const termTot = new Map();
+    if (multi && mixed) list.forEach((rep, i) => (rep.rows || []).forEach((r) => {
+      const k = termKey(r); if (!byTerm.has(k)) byTerm.set(k, []); const [a, b, n] = rowSpan(r, rep); byTerm.get(k).push({ a, b, n, m: r.m, i });
+      if (!rep.noTgt) { const tk = i + '|' + k; if (!termTot.has(tk)) termTot.set(tk, {}); const o = termTot.get(tk); Object.keys(r.m).forEach((key) => { o[key] = (o[key] || 0) + (r.m[key] || 0); }); }
+    }));
     const out = []; const used = []; let coveredDays = 0;
     list.forEach((rep, i) => {
       const inWin = []; for (let d = rep.start > from ? rep.start : from; d <= (rep.end < to ? rep.end : to); d = addDays(d, 1)) if (owner.get(d) === i) inWin.push(d);
@@ -451,6 +506,13 @@
             if (p.i === i || p.b < a || p.a > b) return;
             let ov = 0; for (let d = p.a > a ? p.a : a; d <= (p.b < b ? p.b : b); d = addDays(d, 1)) if (owner.get(d) === p.i) ov++;
             if (ov) Object.keys(m).forEach((key) => { m[key] -= (p.m[key] || 0) * ov / p.n; });
+          });
+          if (mixed) (byTerm.get(termKey(r)) || []).forEach((p) => {
+            if (p.i === i || list[p.i].noTgt === rep.noTgt || p.b < a || p.a > b) return;
+            let ov = 0; for (let d = p.a > a ? p.a : a; d <= (p.b < b ? p.b : b); d = addDays(d, 1)) if (owner.get(d) === p.i) ov++;
+            if (!ov) return;
+            const tot = rep.noTgt ? null : termTot.get(i + '|' + termKey(r));
+            Object.keys(m).forEach((key) => { const share = tot ? (tot[key] ? (r.m[key] || 0) / tot[key] : 0) : 1; m[key] -= (p.m[key] || 0) * ov / p.n * share; });
           });
           Object.keys(m).forEach((key) => { m[key] = Math.max(0, m[key]); });
           base = Object.assign({}, r, { m });
@@ -486,7 +548,16 @@
     (bulk.entities || []).forEach((e) => { e.entity = canonEntity(e.entity); });
     ((bulk.sb && bulk.sb.entities) || []).forEach((e) => { e.entity = canonEntity(e.entity); });
     const model = buildModel(bulk);
-    const stRows = st ? st.rows : (bulk.embeddedST || []);
+    // Reports with Campaign / Ad group IDs (Amazon's new search term report) are matched by ID, so a
+    // campaign renamed since the report still lines up; its rows take the bulk file's current names.
+    const campById = new Map(model.campaigns.map((c) => [c.id, c]));
+    const syncIds = (rows) => rows.map((r) => {
+      if (!r.campaignId && !r.adGroupId) return r;
+      const g = r.adGroupId ? model.adGroups.get(r.adGroupId) : null; const c = campById.get(r.campaignId || (g ? g.campaignId : ''));
+      if (!c || (c.name === r.campaignName && (!g || g.name === r.adGroupName))) return r;
+      return Object.assign({}, r, { campaignName: c.name, adGroupName: g ? g.name : r.adGroupName });
+    });
+    const stRows = syncIds(st ? st.rows : (bulk.embeddedST || []));
     const useWin = !!(st && st.source === 'library');
     const stSource = st ? (useWin ? 'library' : 'report') : (bulk.embeddedST ? 'bulk' : 'none');
     const periodStart = st ? st.startDate : ''; const periodEnd = st ? st.endDate : '';
@@ -496,8 +567,13 @@
     // Rolling window: campaign and target metrics come from the report history, not the bulk file
     const winT = new Map(); const winCamp = new Map();
     const tKey = (camp, ag, text, mt) => { const m = String(mt || '').toLowerCase(); return `${nk(camp)}||${nk(ag)}||${nk(text)}${/^(exact|phrase|broad)$/.test(m) ? '||' + m : ''}`; };
+    // Keyword / target history needs every row in the window to name its keyword / target. Amazon's new
+    // search term report does not (unless it is made with a Targeting column): those campaigns are judged
+    // on the bulk file's own numbers instead, never on a part of the window.
+    const noTgtCamps = new Set();
     if (useWin) {
       stRows.forEach((r) => {
+        if (!r.targeting && r.term && (r.m.clicks || r.m.spend)) noTgtCamps.add(nk(r.campaignName));
         const k = tKey(r.campaignName, r.adGroupName, r.targeting, r.matchType);
         if (!winT.has(k)) winT.set(k, emptyM()); addM(winT.get(k), r.m);
         const ck = nk(r.campaignName); if (!winCamp.has(ck)) winCamp.set(ck, emptyM()); addM(winCamp.get(ck), r.m);
@@ -652,7 +728,7 @@
       const c = spC.find((x) => x.id === t.campaignId); if (!c || c.state !== 'enabled') return;
       const cur = t.effBid; if (!cur) return;
       // with a rolling window, judge the target on its search-term history for those days
-      const winM = useWin && winCamp.has(nk(c.name)) ? (winT.get(tKey(c.name, t.adGroupName, t.text, t.kind === 'keyword' ? t.matchType : '-')) || derive(emptyM())) : null;
+      const winM = useWin && winCamp.has(nk(c.name)) && !noTgtCamps.has(nk(c.name)) ? (winT.get(tKey(c.name, t.adGroupName, t.text, t.kind === 'keyword' ? t.matchType : '-')) || derive(emptyM())) : null;
       const m = winM || t.m; const cpa = cpaFor(c.name);
       let nb = null; let reason = ''; let pr = 'medium'; let impact = { type: 'neutral', value: 0 };
       // Value-based bid: what a click is worth at target ACOS = order value x expected conversion x target ACOS.
@@ -662,7 +738,7 @@
       if (m.orders === 0 && m.clicks >= Math.max(20, S.negMinClicks) && belowBreakEven(m, c.name) >= 0.95 && m.spend >= cpa * 3) {
         add({ category: 'bid', priority: 'high', campaignName: c.name, adGroupName: t.adGroupName, campaignId: t.campaignId, adGroupId: t.adGroupId, entityRef: t,
           target: t.text, targetType: t.kind === 'keyword' ? `Keyword (${t.matchType})` : 'Auto target', current: 'enabled', proposed: 'paused', unit: '', field: 'State',
-          action: 'Pause target', reason: `${cnt(m.clicks)} clicks and ${fmt$(m.spend)} spent with 0 orders${winM ? ` in the ${wl}` : ''} (${(m.spend / cpa).toFixed(1)}x the cost of one sale at target). 95%+ likely it converts below break-even.`, impact: { type: 'savings', value: m.spend * 14 / Math.max(days, 1) }, m });
+          action: 'Pause target', reason: `${cnt(m.clicks)} clicks and ${fmt$(m.spend)} spent with 0 orders${winM ? ` in the ${wl}` : useWin ? ' (bulk file dates)' : ''} (${(m.spend / cpa).toFixed(1)}x the cost of one sale at target). 95%+ likely it converts below break-even.`, impact: { type: 'savings', value: m.spend * 14 / Math.max(days, 1) }, m });
         return;
       }
       if (evidence) {
@@ -677,12 +753,12 @@
         const chg = capped / cur - 1;
         if (Math.abs(chg) >= 0.08) {
           nb = capped;
-          const basis = `${cnt(m.clicks)} clicks, ${cnt(m.orders)} order${m.orders >= 0.95 && m.orders < 1.05 ? '' : 's'}${m.sales ? `, ${fmtP(m.acos)} ACOS` : ''}${winM ? ` (${wl})` : ''}. A click is worth about ${fmt$(idealCpc)} at ${S.targetAcos}% ACOS (order value ${fmt$(aov)} x expected conversion ${fmtP(cvr)}), you pay ${fmt$(m.cpc)}.`;
+          const basis = `${cnt(m.clicks)} clicks, ${cnt(m.orders)} order${m.orders >= 0.95 && m.orders < 1.05 ? '' : 's'}${m.sales ? `, ${fmtP(m.acos)} ACOS` : ''}${winM ? ` (${wl})` : useWin ? ' (bulk file dates: the search term report has no keyword column)' : ''}. A click is worth about ${fmt$(idealCpc)} at ${S.targetAcos}% ACOS (order value ${fmt$(aov)} x expected conversion ${fmtP(cvr)}), you pay ${fmt$(m.cpc)}.`;
           if (chg > 0) { reason = `Under-bid: ${basis} Raise the bid to win more of this traffic.`; pr = m.orders >= 2 ? 'high' : 'medium'; impact = { type: 'growth', value: m.sales * chg }; }
           else { reason = `Over-paying: ${basis} Lower the bid toward that value.`; pr = m.spend >= cpa * 2 ? 'high' : 'medium'; impact = { type: 'savings', value: m.spend * -chg * 14 / Math.max(days, 1) }; }
           if (Math.abs(ideal / cur - 1) > Math.abs(chg) + 0.01) reason += ` Capped at ${chg > 0 ? '+' + S.maxBidUp : '-' + down}% this cycle${isBrand && chg < 0 ? ' (brand keyword: cut gently to keep defending your brand)' : ''}.`;
         }
-      } else if (!winM && m.impressions < S.lowImpressions && m.clicks < 3 && (c.m.acos <= T * 1.2 || c.m.orders === 0)) {
+      } else if (!winM && !(useWin && winCamp.has(nk(c.name))) && m.impressions < S.lowImpressions && m.clicks < 3 && (c.m.acos <= T * 1.2 || c.m.orders === 0)) {
         nb = cur * 1.15;
         reason = `Low visibility: only ${m.impressions.toLocaleString()} impressions in ${(win && win.bulkDays) || days} days. A modest raise tests whether this target can get traction.`;
         pr = 'low'; impact = { type: 'growth', value: 0 };
@@ -951,12 +1027,14 @@
       addM(total.m, r.m); addX(total.x, r.x);
       if (!camps.has(r.campaignName)) camps.set(r.campaignName, { name: r.campaignName, adGroups: new Set(), m: emptyM(), x: zx() });
       const c = camps.get(r.campaignName); c.adGroups.add(r.adGroupName); addM(c.m, r.m); addX(c.x, r.x);
-      const kk = `${r.campaignName}||${r.adGroupName}||${r.targeting.toLowerCase()}||${r.matchType.toLowerCase()}`;
-      if (!kws.has(kk)) kws.set(kk, { campaignName: r.campaignName, adGroupName: r.adGroupName, keyword: r.targeting, matchType: r.matchType, m: emptyM(), x: zx() });
-      const k = kws.get(kk); addM(k.m, r.m); addX(k.x, r.x);
+      if (r.targeting) { // the new combined search term report does not say which keyword matched
+        const kk = `${r.campaignName}||${r.adGroupName}||${r.targeting.toLowerCase()}||${r.matchType.toLowerCase()}`;
+        if (!kws.has(kk)) kws.set(kk, { campaignName: r.campaignName, adGroupName: r.adGroupName, keyword: r.targeting, matchType: r.matchType, m: emptyM(), x: zx() });
+        const k = kws.get(kk); addM(k.m, r.m); addX(k.x, r.x);
+      }
       if (r.term) {
         const tk = `${r.campaignName}||${r.adGroupName}||${r.term}`;
-        if (!terms.has(tk)) terms.set(tk, { campaignName: r.campaignName, adGroupName: r.adGroupName, term: r.term, m: emptyM(), x: zx() });
+        if (!terms.has(tk)) terms.set(tk, { campaignName: r.campaignName, adGroupName: r.adGroupName, campaignId: r.campaignId || '', adGroupId: r.adGroupId || '', term: r.term, m: emptyM(), x: zx() });
         const t = terms.get(tk); addM(t.m, r.m); addX(t.x, r.x);
       }
     });
@@ -972,8 +1050,8 @@
     ents.forEach((e) => {
       if (e.entity === 'Keyword') kwIdx.set(`${lc(e.campaignName)}||${lc(e.keywordText)}||${lc(e.matchType)}`, e);
       else if (e.entity === 'Product Targeting') kwIdx.set(`${lc(e.campaignName)}||${lc(e.expression)}||-`, e);
-      else if (e.entity === 'Campaign') campIdx.set(lc(e.campaignName), e);
-      else if (e.entity === 'Ad Group') agIdx.set(`${lc(e.campaignName)}||${lc(e.adGroupName)}`, e);
+      else if (e.entity === 'Campaign') { campIdx.set(lc(e.campaignName), e); campIdx.set('#' + e.campaignId, e); }
+      else if (e.entity === 'Ad Group') { agIdx.set(`${lc(e.campaignName)}||${lc(e.adGroupName)}`, e); agIdx.set('#' + e.adGroupId, e); }
     });
     const negSet = new Set(ents.filter((e) => /negative/i.test(e.entity)).map((e) => `${e.campaignId}|${lc(e.keywordText)}`));
     const sbAov = total.m.orders >= 2 ? total.m.sales / total.m.orders : accountAov;
@@ -1033,7 +1111,8 @@
       const cf = conf(m); if (cf < S.negConfidence / 100) return;
       const brand = brandOf(t.term);
       if (brand) { protectedTerms.push({ term: t.term, campaignName: t.campaignName, brand, m, sb: true }); return; }
-      const c = campIdx.get(lc(t.campaignName)); const g = agIdx.get(`${lc(t.campaignName)}||${lc(t.adGroupName)}`);
+      // by ID first (new report), then by name
+      const c = (t.campaignId && campIdx.get('#' + t.campaignId)) || campIdx.get(lc(t.campaignName)); const g = (t.adGroupId && agIdx.get('#' + t.adGroupId)) || agIdx.get(`${lc(t.campaignName)}||${lc(t.adGroupName)}`);
       if (c && negSet.has(`${c.campaignId}|${t.term}`)) return;
       const base = { category: 'sbNegative', priority: cf >= 0.9 ? 'high' : 'medium', campaignName: t.campaignName, adGroupName: t.adGroupName, target: t.term, targetType: 'SB negative exact', m,
         reason: `${cnt(m.clicks)} clicks and ${fmt$(m.spend)} spent with no orders in Sponsored Brands; ${Math.round(cf * 100)}% likely it converts below break-even for ${S.targetAcos}% ACOS.`, impact: { type: 'savings', value: m.spend * 14 / days } };

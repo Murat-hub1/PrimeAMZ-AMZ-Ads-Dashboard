@@ -1104,7 +1104,7 @@
   const sumSpend = (rows) => rows.reduce((a, r) => E.addM(a, r.m), E.emptyM());
   function fileDesc(f) {
     if (f.kind === 'bulk') { const sbN = f.sb ? f.sb.entities.filter((e) => /keyword|targeting/i.test(e.entity)).length : 0; return `${f.entities.length} rows · ${new Set(f.entities.filter((e) => e.entity === 'Campaign').map((e) => e.campaignId)).size} SP campaigns${f.embeddedST ? ` · ${f.embeddedST.length} search-term rows` : ''}${sbN ? ` · ${sbN} SB keywords` : ''}`; }
-    return `${f.kind === 'sb' ? (f.hasTerms ? 'SB search terms' : 'SB keywords') + ' · ' : ''}${int(f.rows.length)} rows · ${f.startDate ? `${fmtDateY(f.startDate)} – ${fmtDateY(f.endDate)}` : 'no dates'}`;
+    return `${f.format === 'unified' ? 'New combined report · ' : ''}${f.kind === 'sb' ? (f.hasTerms ? 'SB search terms' : 'SB keywords') + ' · ' : ''}${int(f.rows.length)} rows · ${f.startDate ? `${fmtDateY(f.startDate)} – ${fmtDateY(f.endDate)}` : 'no dates'}`;
   }
   function coverageStrip() {
     const rg = historyRange(); if (!rg) return '';
@@ -1123,7 +1123,7 @@
     const usedDays = {}; const combined = {};
     ['sp', 'sb'].forEach((t) => { const rg = historyRange(t); if (!rg) return; const c = historyDaily(t, rg.start, rg.end); (c.used || []).forEach((u) => { usedDays[u.id] = u.days; }); combined[t] = { m: E.derive(c.rows.reduce((a, r) => E.addM(a, r.m), E.emptyM())), days: c.coveredDays, rg, sum: S.reports.filter((r) => r.type === t).reduce((a, r) => a + r.total.spend, 0) }; });
     const cols = [
-      { k: 't', label: 'Report', sv: (r) => r.type, f: (r) => `<span class="tag ${r.type === 'sb' ? 'info' : 'brand'}">${REPORT_LABEL[r.type]}</span><small class="trunc muted" style="max-width:260px" title="${esc(r.fileName)}">${esc(r.fileName || '—')}</small>` },
+      { k: 't', label: 'Report', sv: (r) => r.type, f: (r) => `<span class="tag ${r.type === 'sb' ? 'info' : 'brand'}">${REPORT_LABEL[r.type]}</span>${r.format === 'unified' ? ` <span class="tag neutral" title="Amazon's new combined Search term report${r.account ? ' · ' + esc(r.account) : ''}">new format</span>` : ''}<small class="trunc muted" style="max-width:260px" title="${esc(r.fileName)}${r.account ? ' · ' + esc(r.account) : ''}">${esc(r.fileName || '—')}</small>` },
       { k: 'd', label: 'Dates', sv: (r) => r.start, f: (r) => `${fmtDate(r.start)} – ${fmtDateY(r.end)}<small class="muted">${r.days} day${r.days === 1 ? '' : 's'}</small>` },
       { k: 'n', label: 'Rows', n: true, sv: (r) => r.rows, f: (r) => int(r.rows) },
       { k: 'du', label: 'Days used', n: true, sv: (r) => usedDays[r.id] || 0, f: (r) => { const u = usedDays[r.id] || 0; return u === r.days ? `<span class="muted">all ${u}</span>` : `<span class="tag ${u ? 'warn' : 'neutral'}" title="${u ? `${r.days - u} of its days are taken from a finer or newer report` : 'Every day is covered by a finer or newer report'}">${u} of ${r.days}</span>`; } },
@@ -1148,7 +1148,7 @@
     const seg = `<div class="seg" role="tablist">${[['full', 'Full review · bulk + reports'], ['reports', 'Past reports only']].map(([k, l]) => `<button class="${u.mode === k ? 'on' : ''}" data-upmode="${k}">${l}</button>`).join('')}</div>`;
     let body; let side;
     if (full) {
-      body = `<div class="grid g-3">${zone('bulk', 'Bulk operations file', 'Amazon Ads → Bulk operations (.xlsx). Required.')}${zone('st', 'SP search term report', 'Sponsored Products → Search term (.xlsx or .csv). Recommended.', true)}${zone('sb', 'Sponsored Brands report', 'Sponsored Brands → Keyword or Search term (.xlsx or .csv).', true)}</div>
+      body = `<div class="grid g-3">${zone('bulk', 'Bulk operations file', 'Amazon Ads → Bulk operations (.xlsx). Required.')}${zone('st', 'Search term report', 'Sponsored Products search term report, or Amazon\'s new combined "Search term" report (fills both report boxes). Recommended.', true)}${zone('sb', 'Sponsored Brands report', 'Sponsored Brands → Keyword or Search term (.xlsx or .csv). Filled automatically by the new combined report.', true)}</div>
         <div class="form-grid" style="margin-top:18px">
           <div class="field"><label>Period label</label><input class="input" id="upLabel" value="${esc(lbl)}" placeholder="e.g. Dec 1 – Dec 14, 2026"></div>
           <div class="field"><label>Start date</label><input class="input" type="date" id="upStart" value="${esc((st && st.startDate) || u.start || '')}"></div>
@@ -1157,15 +1157,15 @@
         <div style="display:flex;gap:10px;margin-top:18px;align-items:center"><button class="btn primary" id="upGo" ${u.bulk ? '' : 'disabled'}>${icon('sparkle')} Analyze & save period</button>${u.bulk || u.st || u.sb ? '<button class="btn ghost" id="upReset">Clear</button>' : ''}<span class="small muted">${u.bulk ? '' : 'Add the bulk file to continue.'}</span></div>`;
       side = `<div class="card"><div class="card-h"><h3>Every 14 days</h3></div><div class="card-b"><ol class="steps">
         <li>In Amazon Ads, go to Bulk operations. Choose the last 14 days, tick "Sponsored Products", "Sponsored Brands" and "Search term data", and download.</li>
-        <li>Download the Sponsored Products Search term report, and the Sponsored Brands Keyword report, for the same days.</li>
+        <li>Download the Sponsored Products Search term report, and the Sponsored Brands Keyword report, for the same days. Or use Amazon's new <b>Search term</b> report (SP + SB in one file): add the Targeting and Match type columns if offered, so keyword bids use the full history.</li>
         <li>Drop the files here and press Analyze. Files are read in your browser. Only the parsed data is stored, per client.</li>
         <li>Review the Action Plan, adjust any values, then download the bulk file.</li>
         <li>Upload it in Amazon Ads → Bulk operations → Upload. Check the processing report for errors.</li>
       </ol><p class="small muted" style="margin-top:14px">Files are detected automatically: drop them in any box. The two reports also go into the report history.</p></div></div>`;
     } else {
       const rows = u.staged.map((f, i) => { const m = sumSpend(f.rows); const ov = S.reports.filter((r) => r.type === (f.kind === 'st' ? 'sp' : 'sb') && overlaps(r, f.startDate, f.endDate)).length;
-        return `<tr><td><span class="tag ${f.kind === 'sb' ? 'info' : 'brand'}">${f.kind === 'sb' ? 'Sponsored Brands' : 'SP search terms'}</span><small class="trunc muted" style="max-width:280px">${esc(f.fileName)}</small></td><td>${fmtDate(f.startDate)} – ${fmtDateY(f.endDate)}<small class="muted">${E.daysBetween(f.startDate, f.endDate)} days</small></td><td class="n">${int(f.rows.length)}</td><td class="n">${money(m.spend)}</td><td class="n">${money(m.sales)}</td><td>${ov ? `<span class="tag warn" title="Days covered twice are counted once: a daily report beats a summary, a shorter report beats a longer one, then the newest upload wins">Overlaps ${ov} report${ov > 1 ? 's' : ''}</span>` : '<span class="tag good">New dates</span>'}</td><td><button class="btn sm ghost" data-unstage="${i}" aria-label="Remove">✕</button></td></tr>`; }).join('');
-      body = `<label class="drop" data-drop="staged"><input type="file" accept=".xlsx,.xls,.csv" multiple data-file="staged"><div class="ic">${icon('calendar')}</div><h4>Drop past report files</h4><p>Sponsored Products search term and Sponsored Brands keyword / search term reports. Any date range (daily, weekly or monthly), several files at once. No bulk file needed.</p></label>
+        return `<tr><td><span class="tag ${f.kind === 'sb' ? 'info' : 'brand'}">${f.kind === 'sb' ? 'Sponsored Brands' : 'SP search terms'}</span>${f.format === 'unified' ? ' <span class="tag neutral" title="Amazon\'s new combined Search term report">new format</span>' : ''}<small class="trunc muted" style="max-width:280px">${esc(f.fileName)}</small></td><td>${fmtDate(f.startDate)} – ${fmtDateY(f.endDate)}<small class="muted">${E.daysBetween(f.startDate, f.endDate)} days</small></td><td class="n">${int(f.rows.length)}</td><td class="n">${money(m.spend)}</td><td class="n">${money(m.sales)}</td><td>${ov ? `<span class="tag warn" title="Days covered twice are counted once: a daily report beats a summary, a shorter report beats a longer one, then the newest upload wins">Overlaps ${ov} report${ov > 1 ? 's' : ''}</span>` : '<span class="tag good">New dates</span>'}</td><td><button class="btn sm ghost" data-unstage="${i}" aria-label="Remove">✕</button></td></tr>`; }).join('');
+      body = `<label class="drop" data-drop="staged"><input type="file" accept=".xlsx,.xls,.csv" multiple data-file="staged"><div class="ic">${icon('calendar')}</div><h4>Drop past report files</h4><p>Sponsored Products search term and Sponsored Brands keyword / search term reports, old or new Amazon format (the new combined "Search term" report adds both). Any date range (daily, weekly or monthly), several files at once. No bulk file needed.</p></label>
         ${u.staged.length ? `<div class="table-wrap mt" style="border:1px solid var(--border)"><table class="t"><thead><tr><th>Report</th><th>Dates</th><th class="n">Rows</th><th class="n">Spend</th><th class="n">Sales</th><th>History</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
         <div style="display:flex;gap:10px;margin-top:16px;align-items:center"><button class="btn primary" id="repGo">${icon('upload')} Add ${u.staged.length} report${u.staged.length > 1 ? 's' : ''} to history</button><button class="btn ghost" id="repReset">Clear</button></div>` : ''}`;
       side = `<div class="card"><div class="card-h"><h3>How past reports are used</h3></div><div class="card-b"><ol class="steps">
@@ -1230,6 +1230,7 @@
       const wb = XLSX.read(buf, { type: 'array', cellDates: true });
       const parsed = E.parseWorkbook(XLSX, wb, file.name);
       const u = S.upload;
+      if (parsed.format === 'unified') return addUnified(parsed, file.name, quiet);
       if (u.mode === 'reports') {
         if (parsed.kind === 'bulk') throw new Error(`${file.name} is a bulk file. Switch to "Full review" to upload it.`);
         if (!parsed.startDate) throw new Error(`${file.name} has no Start/End Date columns. Download the report again with the Daily or Summary time unit.`);
@@ -1240,6 +1241,18 @@
       toast(`${KIND_LABEL[parsed.kind]} detected: ${file.name}`);
       if (!quiet) rerenderView();
     } catch (e) { toast(e.message, true); }
+  }
+  /** Amazon's new combined Search term report: its SP rows act as the SP report, its SB rows as the SB report. */
+  function addUnified(parsed, name, quiet) {
+    const u = S.upload; const sb = parsed.sb; const sp = Object.assign({}, parsed); delete sp.sb;
+    if (!sp.rows.length && !sb) { toast(`${name} has no data rows.`, true); return; }
+    const other = S.reports.find((r) => r.account && parsed.account && r.account !== parsed.account);
+    if (other) toast(`Check the account: ${name} is from "${parsed.account}", earlier reports for this client are from "${other.account}".`, true);
+    if (u.mode === 'reports') {
+      [sp.rows.length ? sp : null, sb].filter(Boolean).forEach((f) => { if (!u.staged.some((x) => x.fileName === f.fileName && x.kind === f.kind && x.startDate === f.startDate)) u.staged.push(f); });
+    } else { if (sp.rows.length) u.st = sp; if (sb) u.sb = sb; delete u.label; }
+    if (!other) toast(`New Amazon search term report detected: ${int(sp.rows.length)} Sponsored Products rows${sb ? `, ${int(sb.rows.length)} Sponsored Brands rows` : ''}${parsed.account ? ` · ${parsed.account}` : ''}`);
+    if (!quiet) rerenderView();
   }
   async function savePeriod() {
     const u = S.upload; const btn = $('#upGo'); btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Analyzing…';
@@ -1263,7 +1276,7 @@
     try {
       while (S.upload.staged.length) {
         const f = S.upload.staged[0];
-        await api('POST', `/api/clients/${S.client.id}/reports`, { type: f.kind === 'st' ? 'sp' : 'sb', fileName: f.fileName, start: f.startDate, end: f.endDate, currency: f.currency, rows: f.rows });
+        await api('POST', `/api/clients/${S.client.id}/reports`, { type: f.kind === 'st' ? 'sp' : 'sb', fileName: f.fileName, start: f.startDate, end: f.endDate, currency: f.currency, format: f.format, account: f.account, rows: f.rows });
         S.upload.staged.shift(); ok++;
       }
     } catch (e) { toast(e.message, true); }

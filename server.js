@@ -199,8 +199,8 @@ app.post('/api/clients/:cid/periods', adminOnly, wrap(async (req, res) => {
   await writePeriod(req.params.cid, p); await updateIndex(req.params.cid, p);
   // the period's reports also go into the client's report history
   await lock(req.params.cid, async () => {
-  if (p.st && p.st.rows && p.st.startDate) await addReport(req.params.cid, { type: 'sp', fileName: p.files.st || p.st.fileName, start: p.st.startDate, end: p.st.endDate, currency: p.st.currency, rows: p.st.rows, periodId: p.id, uploadedAt: p.uploadedAt });
-  if (b.sb && Array.isArray(b.sb.rows) && b.sb.startDate) await addReport(req.params.cid, { type: 'sb', fileName: b.sb.fileName, start: b.sb.startDate, end: b.sb.endDate, currency: b.sb.currency, rows: b.sb.rows, periodId: p.id, uploadedAt: p.uploadedAt });
+  if (p.st && p.st.rows && p.st.rows.length && p.st.startDate) await addReport(req.params.cid, { type: 'sp', fileName: p.files.st || p.st.fileName, start: p.st.startDate, end: p.st.endDate, currency: p.st.currency, format: p.st.format, account: p.st.account, rows: p.st.rows, periodId: p.id, uploadedAt: p.uploadedAt });
+  if (b.sb && Array.isArray(b.sb.rows) && b.sb.rows.length && b.sb.startDate) await addReport(req.params.cid, { type: 'sb', fileName: b.sb.fileName, start: b.sb.startDate, end: b.sb.endDate, currency: b.sb.currency, format: b.sb.format, account: b.sb.account, rows: b.sb.rows, periodId: p.id, uploadedAt: p.uploadedAt });
   });
   res.json(meta(p));
 }));
@@ -248,6 +248,9 @@ async function addReport(cid, r, idx) {
   const sum = ENGINE.reportSummary(rows);
   const m = { id: newId(), type: r.type, fileName: String(r.fileName || '').slice(0, 160), start: r.start, end: r.end, days: ENGINE.daysBetween(r.start, r.end), currency: String(r.currency || '').slice(0, 8),
     rows: rows.length, uploadedAt: r.uploadedAt || new Date().toISOString(), periodId: r.periodId || null, total: sum.total, daily: sum.daily, granularity: sum.granularity };
+  // Amazon's new combined search term report: remember the format and the advertiser account it came from
+  if (r.format === 'unified') m.format = 'unified';
+  if (r.account) m.account = String(r.account).slice(0, 120);
   await fsp.mkdir(reportDir(cid), { recursive: true });
   await writeJsonAtomic(path.join(reportDir(cid), m.id + '.json.gz'), { id: m.id, rows }, true);
   idx.reports.push(m); if (own) await writeReportIndex(cid, idx);
@@ -300,7 +303,7 @@ app.post('/api/clients/:cid/reports', adminOnly, wrap(async (req, res) => {
   if (!Array.isArray(b.rows) || !b.rows.length) throw Object.assign(new Error('The report has no rows'), { status: 400 });
   const m = await lock(req.params.cid, async () => {
     const idx = await migrateReports(req.params.cid, await readReportIndex(req.params.cid));
-    const r = await addReport(req.params.cid, { type: b.type, fileName: b.fileName, start: b.start, end: b.end, currency: b.currency, rows: b.rows }, idx);
+    const r = await addReport(req.params.cid, { type: b.type, fileName: b.fileName, start: b.start, end: b.end, currency: b.currency, format: b.format, account: b.account, rows: b.rows }, idx);
     await writeReportIndex(req.params.cid, idx); return r;
   });
   res.json(m);
