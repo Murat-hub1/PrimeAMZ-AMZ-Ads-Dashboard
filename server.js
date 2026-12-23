@@ -145,7 +145,7 @@ Object.entries(VENDOR).forEach(([name, file]) => {
   if (!fs.existsSync(file)) { console.error(`Missing ${file}. Run "npm install".`); process.exit(1); }
   app.get('/vendor/' + name, (req, res) => res.sendFile(file, { maxAge: '7d' }));
 });
-app.use(express.static(path.join(__dirname, 'public'), { index: 'index.html', maxAge: '5m' }));
+app.use(express.static(path.join(__dirname, 'public'), { index: 'index.html', maxAge: 0 })); // always ask for the latest: an old page would plan with old rules
 
 // ---------------------------------------------------------------- storage
 app.use('/api', express.json({ limit: '80mb' }));
