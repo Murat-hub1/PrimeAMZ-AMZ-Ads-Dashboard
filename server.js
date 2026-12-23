@@ -145,7 +145,15 @@ Object.entries(VENDOR).forEach(([name, file]) => {
   if (!fs.existsSync(file)) { console.error(`Missing ${file}. Run "npm install".`); process.exit(1); }
   app.get('/vendor/' + name, (req, res) => res.sendFile(file, { maxAge: '7d' }));
 });
-app.use(express.static(path.join(__dirname, 'public'), { index: 'index.html', maxAge: 0 })); // always ask for the latest: an old page would plan with old rules
+// Version of the page: every page carries it, every API answer names the current one. A page that was opened before an
+// update can tell that its rules are old (see checkBuild in app.js).
+const PUBLIC = path.join(__dirname, 'public');
+const BUILD = ['index.html', 'js/engine.js', 'js/app.js', 'css/app.css'].reduce((h, f) => h.update(fs.readFileSync(path.join(PUBLIC, f))), crypto.createHash('sha256')).digest('hex').slice(0, 12);
+const INDEX = fs.readFileSync(path.join(PUBLIC, 'index.html'), 'utf8').replace('</head>', `<meta name="pamz-build" content="${BUILD}">\n</head>`).replace(/(src|href)="(\/(?:js|css)\/[^"?]+)"/g, `$1="$2?v=${BUILD}"`);
+app.get(['/', '/index.html'], (req, res) => { res.setHeader('Cache-Control', 'no-cache'); res.type('html').send(INDEX); });
+app.use(express.static(PUBLIC, { index: false, maxAge: 0 }));
+app.use('/api', (req, res, next) => { res.setHeader('X-App-Build', BUILD); next(); });
+app.get('/api/version', (req, res) => { res.setHeader('Cache-Control', 'no-store'); res.json({ build: BUILD }); });
 
 // ---------------------------------------------------------------- storage
 app.use('/api', express.json({ limit: '80mb' }));

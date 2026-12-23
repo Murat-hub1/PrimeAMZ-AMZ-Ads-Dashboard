@@ -79,10 +79,22 @@
   async function api(method, url, body) {
     const r = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' });
     if (r.status === 401) { location.href = '/login'; throw new Error('Signed out'); }
+    checkBuild(r.headers.get('X-App-Build'));
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || `Request failed (${r.status})`);
+    if (!r.ok) throw Object.assign(new Error(j.error || `Request failed (${r.status})`), { status: r.status });
     return j;
   }
+  // The dashboard was updated while this page was open: its plan still follows the old rules until it is refreshed.
+  const BUILD = (document.querySelector('meta[name="pamz-build"]') || {}).content || '';
+  let outdated = false;
+  function checkBuild(now) {
+    if (outdated || !S.me || !now || !BUILD || now === BUILD) return;
+    outdated = true; if (!isAdmin()) return;
+    const b = document.createElement('div'); b.className = 'update-bar'; b.setAttribute('role', 'status');
+    b.innerHTML = `${icon('info')}<span><b>The dashboard was updated.</b> Refresh to see the new plan.</span><button class="btn sm primary" data-act="refresh">Refresh</button>`;
+    const main = $('.main'); main.prepend(b); const fit = () => main.style.setProperty('--bar', `${b.offsetHeight}px`); fit(); window.addEventListener('resize', fit); // the header sticks below it
+  }
+  async function refreshPage() { await flushDecisions(); if (!unsaved.size) location.reload(); }
   function toast(msg, err) {
     const t = document.createElement('div'); t.className = 'toast' + (err ? ' err' : ''); t.innerHTML = (err ? icon('alert') : icon('check')).replace('<svg', '<svg width="16" height="16"') + `<span>${esc(msg)}</span>`;
     $('#toasts').appendChild(t); setTimeout(() => t.remove(), err ? 6000 : 3200);
@@ -449,23 +461,28 @@
     saveT = setTimeout(flushDecisions, 700);
   }
   /** Save ticks and edited values that are still waiting, before anything else is shown, downloaded or closed. */
+  const unsaved = new Map(); // address -> upload: choices that could not be saved yet (server restarting), sent with the next save
   async function flushDecisions(closing) {
-    if (!saveT || !S.period || !S.result) return;
-    clearTimeout(saveT); saveT = null;
-    // Choices made in another date window stay: only what was changed in this one is written over them.
-    const dec = Object.assign({}, S.period.decisions);
-    S.result.recs.forEach((r) => {
-      if (r.done) return;
-      const old = dec[r.key] || {}; const has = (x) => x !== undefined && x !== null;
-      const ticked = has(old.s) ? old.s : r.defaultSelected; const value = has(old.v) ? old.v : r.original;
-      if (r.selected === ticked && r.proposed === value || r.problem) return;
-      const o = {}; if (has(old.s) || r.selected !== r.defaultSelected) o.s = r.selected; if (r.proposed !== r.original) o.v = r.proposed; if (old.spec) o.spec = old.spec;
-      if (Object.keys(o).length) dec[r.key] = o; else delete dec[r.key];
-    });
-    S.period.decisions = dec;
-    const url = `/api/clients/${S.client.id}/periods/${S.period.id}`;
-    if (closing === true) { fetch(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decisions: dec }), keepalive: true }).catch(() => {}); return; }
-    try { await api('PATCH', url, { decisions: dec }); } catch (e) { toast('Could not save selections: ' + e.message, true); }
+    if (saveT && S.period && S.result) {
+      clearTimeout(saveT); saveT = null;
+      // Choices made in another date window stay: only what was changed in this one is written over them.
+      const dec = Object.assign({}, S.period.decisions);
+      S.result.recs.forEach((r) => {
+        if (r.done) return;
+        const old = dec[r.key] || {}; const has = (x) => x !== undefined && x !== null;
+        const ticked = has(old.s) ? old.s : r.defaultSelected; const value = has(old.v) ? old.v : r.original;
+        if (r.selected === ticked && r.proposed === value || r.problem) return;
+        const o = {}; if (has(old.s) || r.selected !== r.defaultSelected) o.s = r.selected; if (r.proposed !== r.original) o.v = r.proposed; if (old.spec) o.spec = old.spec;
+        if (Object.keys(o).length) dec[r.key] = o; else delete dec[r.key];
+      });
+      S.period.decisions = dec;
+      unsaved.set(`/api/clients/${S.client.id}/periods/${S.period.id}`, S.period);
+    }
+    for (const [url, p] of [...unsaved]) {
+      unsaved.delete(url);
+      if (closing === true) fetch(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decisions: p.decisions }), keepalive: true }).catch(() => {});
+      else try { await api('PATCH', url, { decisions: p.decisions }); } catch (e) { if (!unsaved.has(url) && !(e.status < 500)) unsaved.set(url, p); toast('Could not save selections: ' + e.message, true); }
+    }
   }
   window.addEventListener('pagehide', () => { flushDecisions(true); });
 
@@ -986,6 +1003,12 @@
   function fileSafe(s) { return String(s).replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, ''); }
   async function downloadBulk() {
     const sel = selectedForBulk(); if (!sel.length) { toast('Select at least one change first', true); return; }
+    try { await api('GET', '/api/version'); } catch { toast('Could not check for updates. Try again in a minute.', true); return; }
+    if (outdated) {
+      document.querySelectorAll('.modal-bg').forEach((m) => m.remove());
+      modal('Refresh first', '<p>The dashboard was updated after you opened this page, so this plan may be out of date.</p><p>Refresh, look at the plan again, then download the bulk file. Your ticks and edits are kept.</p>', '<button class="btn" data-close>Close</button><button class="btn primary" data-act="refresh">Refresh</button>', true);
+      return;
+    }
     if (!latestPeriod() && !confirm(`This plan is for an older bulk file (${uploadDay(S.period)}). Bids may have changed since, and this file would set them back.\n\nDownload it anyway?`)) return;
     const out = E.buildBulkRows(S.plan, sel);
     if (!out.total) { toast('The selected changes have no bulk rows to write', true); return; }
@@ -1778,6 +1801,7 @@
     const a = e.target.closest('[data-act]'); if (!a) return;
     const act = a.dataset.act;
     if (act === 'download') { downloadBulk(); }
+    else if (act === 'refresh') refreshPage();
     else if (act === 'preview') previewBulk();
     else if (act === 'export-plan') exportPlan();
     else if (act === 'export-terms') { const ws = XLSX.utils.json_to_sheet(termRows(termsFiltered())); const blob = new Blob([XLSX.utils.sheet_to_csv(ws)], { type: 'text/csv' }); const url = URL.createObjectURL(blob); const l = document.createElement('a'); l.href = url; l.download = `search_terms_${fileSafe(S.client.name)}.csv`; l.click(); URL.revokeObjectURL(url); }
@@ -1840,6 +1864,9 @@
   $('#dlTopBtn').addEventListener('click', downloadBulk);
   $('#menuBtn').addEventListener('click', () => $('#side').classList.toggle('open'));
   $('#themeBtn').addEventListener('click', () => { const d = document.documentElement; d.dataset.theme = d.dataset.theme === 'dark' ? 'light' : 'dark'; localStorage.setItem('pamz-theme', d.dataset.theme); rerenderView(); });
+  // back on this tab after a while: was there an update?
+  let asked = Date.now();
+  document.addEventListener('visibilitychange', () => { if (document.hidden || outdated || !isAdmin() || Date.now() - asked < 60000) return; asked = Date.now(); api('GET', '/api/version').catch(() => { /* checked again before a download */ }); });
   window.addEventListener('beforeprint', () => S.charts.forEach((c) => c.resize()));
 
   boot();
