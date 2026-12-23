@@ -1371,11 +1371,14 @@
 
     // ---- 6. Budgets & strategy
     const useCampRows = P && useWin && stDaysSet.size >= (P.bulkEnd ? Math.min(14, daysBetween(P.bulkStart, P.bulkEnd)) : 1);
+    // a campaign that started last week is judged on its own days, not on 30 of them
+    const startOf = (c) => { const raw = c.row && c.row.raw ? c.row.raw : {}; const k = Object.keys(raw).find((x) => /^start date$/i.test(x)); const d = k ? toDateStr(raw[k]) : ''; return /^\d{4}-\d\d-\d\d$/.test(d) ? d : ''; };
     const campaignStats = spC.map((c) => {
+      const born = startOf(c);
       const line = lineOf(keyOf('budget', c.id, '', 'Daily budget', 'Daily Budget'), c.budget); let m = c.m; let n = campDays; let from = '';
       if (useCampRows) {
-        from = line.last ? addDays(line.last.d, 1) : addDays(periodEnd, -(S.planBidDays - 1)); const w = between(campRows.get(nk(c.name)) || [], from, periodEnd); m = w.m; n = Math.max(1, daysIn(stDaysSet, from, periodEnd));
-      } else if (P && !useWin) n = Math.max(1, (P.bulkEnd && daysBetween(P.bulkStart, P.bulkEnd)) || campDays);
+        from = line.last ? addDays(line.last.d, 1) : addDays(periodEnd, -(S.planBidDays - 1)); if (born > from && born <= periodEnd) from = born; const w = between(campRows.get(nk(c.name)) || [], from, periodEnd); m = w.m; n = Math.max(1, daysIn(stDaysSet, from, periodEnd));
+      } else if (P && !useWin) n = Math.max(1, (P.bulkEnd && daysBetween(born > P.bulkStart && born <= P.bulkEnd ? born : P.bulkStart, P.bulkEnd)) || campDays);
       const avg = m.spend / n;
       const util = c.budget ? avg / c.budget : 0;
       const dmap = campDaily.get(nk(c.name));
