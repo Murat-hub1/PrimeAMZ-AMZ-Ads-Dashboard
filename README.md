@@ -13,14 +13,13 @@ tables and AI summaries. The Action Plan picks its own dates from the same histo
 
 | Area | What you get |
 |---|---|
-| **Overview** | KPI tiles with change vs. the prior period (or the prior 7/14/30… days), Sponsored Brands snapshot, daily sales/spend, account health score (0–100), campaign spend vs sales, key insights, executive summary |
-| **Action Plan** | Every recommended change with its reason, priority and estimated impact. Tick/untick, edit any bid/%/budget inline, preview the bulk rows, download the `.xlsx` |
-| **Campaigns** | Budget use (incl. days capped), ACOS vs target, drill-down into targets and placements |
-| **Search Terms** | Converting / wasted / watch-list filters, per-term status, planned action, CSV export |
+| **Overview** | KPI tiles with change vs. the prior period (or the prior 7/14/30… days), for all ads together or per ad type, Sponsored Products and Sponsored Brands side by side, daily sales/spend, account health score (0–100), campaign spend vs sales, key insights, executive summary |
+| **Action Plan** | Every recommended change with its reason, priority and estimated impact. Tick/untick, edit any bid/%/budget inline, preview the bulk rows, download the `.xlsx`. **Create** adds a campaign, ad group, products or keywords of your own to the same file |
+| **Campaigns** | Sponsored Products and Sponsored Brands campaigns in one list (filter by ad type): budget use (incl. days capped), ACOS vs target, drill-down into keywords and placements. *Keywords & targets* lists every keyword of the account with its planned change; for Sponsored Brands also new-to-brand and top-of-search share |
+| **Search Terms** | Both ad types; converting / wasted / watch-list filters, per-term status, planned action, CSV export |
 | **N-Gram Analysis** | 1/2/3-word phrase roll-ups to find negative phrases and winning themes |
 | **Placements** | Top of Search / Rest of Search / Product Page performance and suggested adjustments |
 | **Products** | Per-SKU economics, including **max CPC at target ACOS** (AOV × target ACOS × CVR) |
-| **Sponsored Brands** | SB spend, sales, ACOS, new-to-brand orders, top-of-search impression share, campaign and keyword tables, suggested bid changes and pauses |
 | **Trends & History** | Weekly SP and SB timeline from the whole report history, plus spend, sales, ACOS, orders and health across every uploaded period |
 | **Report** | Branded, print-ready report (Print → Save as PDF) |
 | **Upload Data** | *Full review* (bulk + SP report + SB report) or *Past reports only* (any number of SP/SB reports, any date range). Report history with day-by-day coverage |
@@ -56,7 +55,14 @@ tables and AI summaries. The Action Plan picks its own dates from the same histo
 - **Placements**: raise boosts on placements converting below target, cut boosts on ones overpaying.
 - **Budgets**: raise budgets on profitable, budget-capped campaigns. Hold budgets where efficiency must be fixed first. Reduce budgets on campaigns with no orders.
 - **Product ads**: pause SKUs losing money inside shared ad groups.
-- **Sponsored Brands**: the same value-based bids and confidence tests (noting top-of-search share and new-to-brand), pauses for keywords spending with no orders, and negatives from an SB search term report. If the bulk file includes its Sponsored Brands sheets, these changes are written to that sheet of the download; otherwise they are listed as manual changes.
+- **New campaigns**: a budget belongs to a campaign, so one keyword or product can take nearly all of it. What goes short gets a campaign of its own; what sells stays where it is and keeps its history.
+  - *Keywords* (`… | Test | PAMZ`): the campaign's budget runs out, its top keywords take 60%+ of the spend, and others have under 5 clicks. Up to 5 of them move (paused in the old campaign). When the budget does not run out, their bid is the reason, and the bid rules decide.
+  - *Products* (`… | Products | PAMZ`, Auto, one ad group per product): products in a shared ad group that hardly show, because Amazon picks one product per search. If the product already has its own campaign under a SKU that gets no impressions, the plan suggests adding the working SKU there instead.
+  - *Best sellers* (`… | Top | PAMZ`): they sell within target in a used-up campaign that is above target. Same bid, budget of 1.5x their spend; the old ones stay on.
+  - Test budgets are about 2-3 clicks a day per item, from $5 up to the setting. New budgets add at most 25% of the account's daily spend per round (at least $20). A test campaign gets more items only after 10 clicks per target; if it did badly, the next one is listed but not ticked.
+  - Testing costs money when nothing in the account sells well yet: in simulated accounts it raised sales by about 40% when some of the starved keywords were good, and cost a little ACOS when none were.
+- **Create** (Action Plan, admins): a new Sponsored Products campaign (Auto or manual) or ad groups, products, keywords, ASINs and negatives in an existing one. The form refuses what Amazon would reject. Suggestions of the plan open in the same form. What is not marked done moves along to the next bulk file. New Sponsored Brands campaigns need a logo, headline and landing page, so those are made in Amazon Ads.
+- **Sponsored Brands**: the same value-based bids and confidence tests (noting top-of-search share and new-to-brand), pauses for keywords spending with no orders, negatives from an SB search term report, and searches that sold as Exact keywords in the same ad group. If the bulk file includes its Sponsored Brands sheets, these changes are written to that sheet of the download; otherwise they are listed as manual changes.
 
 ### Analysis window and report history
 - Every SP search term and SB report is stored by date per client (`DATA_DIR/reports/<client>/`), whether uploaded with a period or on its own.

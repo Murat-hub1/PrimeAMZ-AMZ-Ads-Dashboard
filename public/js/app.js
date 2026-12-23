@@ -36,6 +36,7 @@
     eye: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>',
     print: '<path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>',
     up: '<path d="M12 19V5M5 12l7-7 7 7"/>', down: '<path d="M12 5v14M19 12l-7 7-7-7"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
     brands: '<path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
     calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
     trash: '<path d="M3 6h18M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
@@ -47,7 +48,8 @@
     bid: { label: 'Bid changes', icon: 'bid' }, harvest: { label: 'Keyword harvest', icon: 'harvest' }, negative: { label: 'Negatives', icon: 'negative' },
     placement: { label: 'Placements', icon: 'placements' }, budget: { label: 'Budgets', icon: 'budget' }, productAd: { label: 'Product ads', icon: 'products' },
     strategy: { label: 'Bid strategy', icon: 'strategy' }, ngram: { label: 'N-gram negatives', icon: 'ngrams' },
-    sbBid: { label: 'SB bids', icon: 'brands' }, sbPause: { label: 'SB pauses', icon: 'brands' }, sbNegative: { label: 'SB negatives', icon: 'negative' },
+    create: { label: 'New campaigns', icon: 'plus' },
+    sbBid: { label: 'Bid changes', icon: 'bid', of: 'bid' }, sbPause: { label: 'Bid changes', icon: 'bid', of: 'bid' }, sbNegative: { label: 'Negatives', icon: 'negative', of: 'negative' }, sbKeyword: { label: 'Keyword harvest', icon: 'harvest', of: 'harvest' },
   };
   const WINDOWS = [[0, 'Upload period'], [7, 'Last 7 days'], [14, 'Last 14 days'], [30, 'Last 30 days'], [60, 'Last 60 days'], [90, 'Last 90 days'], [-2, 'Custom dates…']];
   const REPORT_LABEL = { sp: 'SP search terms', sb: 'Sponsored Brands', tg: 'Targeting' };
@@ -61,7 +63,6 @@
     { id: 'ngrams', label: 'N-Gram Analysis', icon: 'ngrams' },
     { id: 'placements', label: 'Placements', icon: 'placements' },
     { id: 'products', label: 'Products', icon: 'products' },
-    { id: 'brands', label: 'Sponsored Brands', icon: 'brands' },
     { id: 'trends', label: 'Trends & History', icon: 'trends' },
     { sec: 'Share' },
     { id: 'report', label: 'Report', icon: 'report' },
@@ -71,7 +72,7 @@
   ];
 
   // ------------------------------------------------------------ state
-  const S = { me: null, clients: [], client: null, periods: [], period: null, result: null, prev: null, prevWin: null, reports: [], repCache: {}, winDays: 0, winNote: '', view: 'overview', charts: [], tables: {}, ui: { cat: 'all', prio: 'all', q: '', selOnly: false, done: 'open', termTab: 'all', termCamp: '', termQ: '', ngramN: 2, ngramQ: '', sbTab: 'keywords' }, upload: { mode: 'full', staged: [] } };
+  const S = { me: null, clients: [], client: null, periods: [], period: null, result: null, prev: null, prevWin: null, reports: [], repCache: {}, winDays: 0, winNote: '', view: 'overview', charts: [], tables: {}, ui: { cat: 'all', prio: 'all', q: '', selOnly: false, done: 'open', termTab: 'all', termCamp: '', termQ: '', ngramN: 2, ngramQ: '', ad: 'all', planAd: 'all', campTab: 'camps', specs: new Set() }, upload: { mode: 'full', staged: [] } };
   const isAdmin = () => S.me && S.me.role === 'admin';
 
   // ------------------------------------------------------------ api
@@ -128,7 +129,7 @@
       S.clients = await api('GET', '/api/clients');
       const want = localStorage.getItem('pamz-client');
       await selectClient((S.clients.find((c) => c.id === want) || S.clients[0] || {}).id);
-      const hv = location.hash.slice(1); if (VIEWS.some((v) => v.id === hv)) S.view = hv;
+      let hv = location.hash.slice(1); if (hv === 'brands') { hv = 'campaigns'; S.ui.ad = 'sb'; } if (VIEWS.some((v) => v.id === hv)) S.view = hv;
       if (!S.clients.length && isAdmin()) S.view = 'upload';
       render();
     } catch (e) { $('#content').innerHTML = `<div class="empty"><h3>Couldn't load the dashboard</h3><p>${esc(e.message)}</p></div>`; }
@@ -275,7 +276,7 @@
     if (!inp.st && p.st && p.st.rows && !p.st.startDate) inp.st = p.st; // a report without dates can't join the history
     inp.plan.changes = planChanges(next); inp.plan.outcomes = S.changes.outcomes || {};
     const inBulk = !!(p.bulk.embeddedST && p.bulk.embeddedST.length);
-    const plan = E.analyze(Object.assign({ bulk: p.bulk, period: pd.guess && inBulk ? null : pd, currency: CUR, settings }, inp));
+    const plan = E.analyze(Object.assign({ bulk: p.bulk, period: pd.guess && inBulk ? null : pd, currency: CUR, settings, custom: p.custom || [] }, inp));
     const fresh = {}; plan.plan.outcomes.forEach((o) => { if (o.final && o.r !== 'notapplied' && !S.changes.outcomes[o.id]) fresh[o.id] = { r: o.r, b: o.b, a: o.a, v: o.v, up: o.up }; });
     if (isAdmin() && Object.keys(fresh).length) { Object.assign(S.changes.outcomes, fresh); api('PUT', `/api/clients/${S.client.id}/outcomes`, { outcomes: fresh }).catch(() => { /* measured again next time */ }); }
     return plan;
@@ -330,9 +331,11 @@
     if (viewOnly) return;
     renameKeys();
     const dec = S.period.decisions || {};
-    S.result.recs.forEach((r) => { const d = dec[r.key]; if (d) { if (d.s !== undefined) r.selected = d.s; if (d.v !== undefined && d.v !== null) r.proposed = d.v; } });
+    S.result.recs.forEach((r) => { const d = dec[r.key]; if (d) {
+      if (d.spec && r.spec) { const b = E.createRow(d.spec); Object.assign(r, { spec: d.spec, target: b.target, targetType: b.targetType, action: b.action, proposed: b.proposed, original: b.proposed, edited: true }); }
+      if (d.s !== undefined) r.selected = d.s; if (d.v !== undefined && d.v !== null) r.proposed = d.v; } });
     syncLinked();
-    applyDoneMarks();
+    applyDoneMarks(); checkCreates();
   }
 
   /** Choices and done marks saved before each match type had its own key: move them to the keyword they belong to. */
@@ -428,7 +431,7 @@
     let list; try { list = await api('GET', `/api/clients/${S.client.id}/applied`); } catch (e) { $('.modal-b', m).innerHTML = `<p>${esc(e.message)}</p>`; return; }
     const val = (x, v) => (v === null || v === undefined || v === '' ? '' : x.u === '$' ? money(+v) : x.u === '%' ? v + '%' : esc(v));
     const res = planOutcomes();
-    const row = (b) => (x) => `<tr><td>${esc((CATS[x.y] || { label: x.y }).label)}</td><td class="name"><span class="trunc" style="max-width:230px" title="${esc(x.c)}">${esc(x.c)}</span>${x.g && x.g !== x.c ? `<small class="trunc" style="max-width:230px">${esc(x.g)}</small>` : ''}</td><td class="wrap"><b>${esc(x.t)}</b>${x.tt ? ` <span class="small muted">· ${esc(x.tt)}</span>` : ''}</td><td class="n">${val(x, x.f) ? `<span class="muted">${val(x, x.f)}</span> → ` : ''}<b>${val(x, x.v) || 'applied'}</b></td><td>${resultTag(res.get(`${b.id}|${x.k}`)) || '<span class="muted">—</span>'}</td></tr>`;
+    const row = (b) => (x) => `<tr><td>${esc((CATS[x.y] || { label: x.y }).label)}${/^sb/.test(x.y) ? ` ${sbTag}` : ''}</td><td class="name"><span class="trunc" style="max-width:230px" title="${esc(x.c)}">${esc(x.c)}</span>${x.g && x.g !== x.c ? `<small class="trunc" style="max-width:230px">${esc(x.g)}</small>` : ''}</td><td class="wrap"><b>${esc(x.t)}</b>${x.tt ? ` <span class="small muted">· ${esc(x.tt)}</span>` : ''}</td><td class="n">${val(x, x.f) ? `<span class="muted">${val(x, x.f)}</span> → ` : ''}<b>${val(x, x.v) || 'applied'}</b></td><td>${resultTag(res.get(`${b.id}|${x.k}`)) || '<span class="muted">—</span>'}</td></tr>`;
     $('.modal-b', m).innerHTML = list.length ? list.map((b, i) => `<details class="hist" ${i ? '' : 'open'}><summary><b>${new Date(b.doneAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</b> · ${b.n} change${b.n === 1 ? '' : 's'} <span class="small muted">· from the bulk file uploaded ${new Date(b.uploadedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span></summary>
       <div class="table-wrap"><table class="t"><thead><tr><th>Type</th><th>Campaign / ad group</th><th>Target</th><th class="n">Change</th><th>Result</th></tr></thead><tbody>${b.items.map(row(b)).join('')}</tbody></table></div></details>`).join('')
       : `<div class="empty"><h3>Nothing marked as done yet</h3><p>Download a bulk file, upload it in Amazon Ads, then press "Mark as done" in the Action Plan. Every upload is then listed here, also after your next bulk file.</p></div>`;
@@ -450,8 +453,8 @@
       if (r.done) return;
       const old = dec[r.key] || {}; const has = (x) => x !== undefined && x !== null;
       const ticked = has(old.s) ? old.s : r.defaultSelected; const value = has(old.v) ? old.v : r.original;
-      if (r.selected === ticked && r.proposed === value) return;
-      const o = {}; if (has(old.s) || r.selected !== r.defaultSelected) o.s = r.selected; if (r.proposed !== r.original) o.v = r.proposed;
+      if (r.selected === ticked && r.proposed === value || r.problem) return;
+      const o = {}; if (has(old.s) || r.selected !== r.defaultSelected) o.s = r.selected; if (r.proposed !== r.original) o.v = r.proposed; if (old.spec) o.spec = old.spec;
       if (Object.keys(o).length) dec[r.key] = o; else delete dec[r.key];
     });
     S.period.decisions = dec;
@@ -488,9 +491,9 @@
     const needsData = !['upload', 'settings', 'trends'].includes(S.view) || (S.view === 'trends' && !S.reports.length);
     if (!S.client) { c.innerHTML = emptyState('No accounts yet', isAdmin() ? 'Create your first account, then upload a bulk file and a search term report.' : 'No accounts have been set up yet.', isAdmin() ? '<button class="btn primary" data-act="new-client">+ Create account</button>' : ''); return; }
     if (needsData && !S.result) { c.innerHTML = emptyState(`No data for ${esc(S.client.name)} yet`, 'Upload the bulk file and Sponsored Products search term report for this period to see the analysis.', isAdmin() ? `<button class="btn primary" data-view-go="upload">${icon('upload')} Upload data</button>` : ''); return; }
-    const fn = { overview: vOverview, actions: vActions, campaigns: vCampaigns, terms: vTerms, ngrams: vNgrams, placements: vPlacements, products: vProducts, brands: vBrands, trends: vTrends, report: vReport, upload: vUpload, settings: vSettings }[S.view];
+    const fn = { overview: vOverview, actions: vActions, campaigns: vCampaigns, terms: vTerms, ngrams: vNgrams, placements: vPlacements, products: vProducts, trends: vTrends, report: vReport, upload: vUpload, settings: vSettings }[S.view];
     c.innerHTML = (S.winNote && needsData && S.result && S.view !== 'actions' ? `<div class="notice">${icon('info')}<span>${esc(S.winNote)}</span></div>` : '') + fn();
-    const post = { overview: pOverview, actions: pActions, campaigns: pCampaigns, terms: pTerms, ngrams: pNgrams, trends: pTrends, report: pReport, upload: pUpload, settings: pSettings, placements: pPlacements, products: pProducts, brands: pBrands }[S.view];
+    const post = { overview: pOverview, actions: pActions, campaigns: pCampaigns, terms: pTerms, ngrams: pNgrams, trends: pTrends, report: pReport, upload: pUpload, settings: pSettings, placements: pPlacements, products: pProducts }[S.view];
     if (post) post();
   }
   const emptyState = (h, p, btn) => `<div class="card"><div class="empty"><div class="ic">${icon('upload')}</div><h3>${h}</h3><p>${p}</p>${btn || ''}</div></div>`;
@@ -534,6 +537,46 @@
   const barDs = (label, data, color, extra = {}) => Object.assign({ label, data, backgroundColor: color, borderRadius: 4, borderSkipped: 'start', maxBarThickness: 22, categoryPercentage: 0.7, barPercentage: 0.9, borderColor: cssVar('--surface'), borderWidth: { right: 2 } }, extra);
   const legend = (items) => `<div class="legend">${items.map(([l, c]) => `<span><i style="background:${c}"></i>${l}</span>`).join('')}</div>`;
 
+  // ------------------------------------------------------------ Sponsored Products and Sponsored Brands together
+  const AD_TYPES = [['all', 'All ads'], ['sp', 'Sponsored Products'], ['sb', 'Sponsored Brands']];
+  const adType = () => (S.result && S.result.sb ? S.ui.ad : 'all'); // the filter only shows when there are two types
+  const planAd = () => (S.plan && S.plan.recs.some((x) => x.sb) ? S.ui.planAd : 'all');
+  const adSeg = (on, cur, plan) => (on ? `<div class="seg" role="group" aria-label="Ad type">${AD_TYPES.map(([k, l]) => `<button class="${cur === k ? 'on' : ''}" data-${plan ? 'plan-ad' : 'ad'}="${k}">${l}</button>`).join('')}</div>` : '');
+  const sbTag = '<span class="tag info" title="Sponsored Brands">SB</span>';
+  /** Totals, daily line, campaigns and search terms of the chosen ad type, or of both added up. */
+  function adView(type = adType()) {
+    const r = S.result; const sb = type !== 'sp' && r.sb; if (!sb) return { type: 'sp', m: r.total, daily: r.daily, campaigns: r.campaigns, terms: r.terms };
+    const sp = type === 'all'; const days = new Map();
+    if (!sp || r.daily.length) (sp ? r.daily : []).concat(sb.daily).forEach((d) => days.set(d.date, E.addM(days.get(d.date) || E.emptyM(), d)));
+    const join = (a, b) => (sp ? a.concat(b) : b.slice()).sort((x, y) => y.m.spend - x.m.spend);
+    return { type, m: sp ? E.derive(E.addM(E.addM(E.emptyM(), r.total), sb.total)) : sb.total, daily: [...days.keys()].sort().map((date) => Object.assign({ date }, E.derive(days.get(date)))), campaigns: join(r.campaigns, sb.campaigns), terms: join(r.terms, sb.terms) };
+  }
+  /** What the plan does with a keyword or target: the plan has its own copy of each, so they are matched by ID or name. */
+  function planByTarget() {
+    const m = new Map(); S.result.recs.forEach((x) => { if (x.sb && x.kw) m.set(sbKey(x.kw), x); else if (x.category === 'bid' && x.entityRef) m.set('#' + (x.entityRef.keywordId || x.entityRef.targetId), x); });
+    return m;
+  }
+  const sbKey = (k) => [k.campaignName, k.adGroupName, k.keyword, k.matchType].join('|').toLowerCase();
+  const planCell = (x) => (!x ? '<span class="muted">keep</span>' : x.done ? '<span class="tag good">Done</span>' : x.unit === '$' ? `<span class="tag ${x.proposed > x.current ? 'good' : 'crit'}">${icon(x.proposed > x.current ? 'up' : 'down')}${money(+x.proposed)}</span>` : `<b>${esc(x.proposed)}</b>`);
+  /** Spend and results per ad type, side by side. */
+  function adTypeCard(r) {
+    if (!r.sb) return ''; const all = adView('all').m; const b = r.sb;
+    const row = (type, name, m, n, extra) => `<tr ${type ? `data-ad="${type}" style="cursor:pointer"` : ''}><td><b>${esc(name)}</b><small class="muted">${n} campaign${n === 1 ? '' : 's'}</small></td><td class="n">${money(m.spend)}</td><td>${extra === null ? '' : `<div class="util"><div class="meter"><span style="width:${all.spend ? m.spend / all.spend * 100 : 0}%"></span></div><small class="num">${all.spend ? pct(m.spend / all.spend, 0) : '—'}</small></div>`}</td><td class="n">${money(m.sales)}</td><td class="n">${acosHtml(m)}</td><td class="n">${m.roas.toFixed(2)}</td><td class="n">${int(m.orders)}</td><td class="n">${extra && extra[0] ? pct(extra[0], 0) : '—'}</td><td class="n">${extra && extra[1] ? pct(extra[1]) : '—'}</td></tr>`;
+    return `<div class="card mt ad-types"><div class="card-h"><h3>By ad type</h3>${b.scaled ? '<span class="sub">Sponsored Brands summary report split evenly over these dates</span>' : ''}</div><div class="card-b" style="padding:12px 0 0"><div class="table-wrap"><table class="t"><thead><tr><th>Ad type</th><th class="n">Spend</th><th>Share of spend</th><th class="n">Sales</th><th class="n">ACOS</th><th class="n">ROAS</th><th class="n">Orders</th><th class="n" title="Orders from people who had not bought from the brand in the last 12 months">New-to-brand</th><th class="n" title="Share of the top spots in search your ads were shown in">Top of search</th></tr></thead><tbody>
+      ${row('sp', 'Sponsored Products', r.total, r.campaigns.length, [])}${row('sb', 'Sponsored Brands', b.total, b.campaigns.length, [b.ntbPct, b.tosIS])}</tbody></table></div></div></div>`;
+  }
+  /** Both types added up only make sense when their reports cover the same days. */
+  function daysDiffer() {
+    const r = S.result; if (adType() !== 'all' || !r.sb || !r.daily.length || !r.sb.daily.length) return '';
+    const a = new Set(r.daily.map((d) => d.date)); const b = new Set(r.sb.daily.map((d) => d.date)); const both = [...a].filter((d) => b.has(d)).length; const any = a.size + b.size - both;
+    return both >= any * 0.8 ? '' : `Sponsored Products has data for ${a.size} days and Sponsored Brands for ${b.size}, but only ${both} are the same. The totals of all ads are not complete until both reports cover the same dates.`;
+  }
+  /** Why Sponsored Brands is not in these numbers, when the account has it. */
+  function sbHint() {
+    if (S.result.sb) return ''; const rg = historyRange('sb'); const o = S.result.other.find((x) => /brands/i.test(x.type) && x.enabled); if (!rg && !o) return '';
+    return `<p class="small muted">${rg ? `Sponsored Brands reports cover ${fmtDate(rg.start)} – ${fmtDateY(rg.end)}. Pick dates in that range to include them.` : 'This account also has Sponsored Brands campaigns. Add a Targeting report to see and optimise them here.'}</p>`;
+  }
+
   // ------------------------------------------------------------ KPI helpers
   function delta(cur, prev, goodUp) {
     if (prev === undefined || prev === null || !isFinite(prev) || !isFinite(cur) || prev === 0) return '';
@@ -542,7 +585,16 @@
     return `<span class="delta ${cls}">${d > 0 ? '▲' : '▼'} ${Math.abs(d * 100).toFixed(0)}%</span>`;
   }
   // what the KPI tiles compare against: the prior window of the same length, or the prior upload period
-  function compareBase() {
+  function compareBase(type = adType()) {
+    const r = S.result; const base = type === 'sb' ? null : compareSp(); if (type === 'sp' || !r.sb || (type === 'all' && !base)) return base;
+    // Sponsored Brands: the days before, from the report history
+    const win = r.window.mode === 'window'; const n = r.period.start && r.period.end ? E.daysBetween(r.period.start, r.period.end) : 0;
+    const [a, b] = win ? [E.addDays(r.window.start, -r.window.days), E.addDays(r.window.start, -1)] : S.prev ? [S.prev.start, S.prev.end] : []; if (!a || !b || !n) return null;
+    const h = historyTotals('sb', a, b); if (!h.coveredDays || h.coveredDays < h.days * 0.8) return null;
+    const m = E.emptyM(); [base && base.m, h.m].filter(Boolean).forEach((x, i, l) => { const k = !win && i === l.length - 1 ? n / h.days : 1; Object.keys(m).forEach((f) => { m[f] += (x[f] || 0) * k; }); });
+    return { m: E.derive(m), label: base ? base.label : win ? `vs prior ${r.window.days} days` : 'vs prior period' };
+  }
+  function compareSp() {
     const r = S.result;
     if (r.window.mode === 'window') return S.prevWin ? { m: S.prevWin.m, label: `vs prior ${r.window.days} days`, noCtr: true } : null;
     if (!S.prev || !S.prev.summary) return null;
@@ -551,27 +603,28 @@
     const m = Object.assign({}, S.prev.summary); ['spend', 'sales', 'orders', 'clicks', 'impressions', 'units'].forEach((k) => { m[k] = (m[k] || 0) * n / o; }); // same number of days
     return { m, label: `vs prior period (per ${n} days)` };
   }
-  function kpiTiles(r, base, compact) {
-    const m = r.total; const p = base ? base.m : null; const t = r.settings.targetAcos / 100; const mb = r.totalBulk || m;
+  function kpiTiles(r, base, compact, v = adView()) {
+    const m = v.m; const p = base ? base.m : null; const t = r.settings.targetAcos / 100; const mb = r.totalBulk || m; const b = r.sb;
     const winMode = r.window.mode === 'window';
     const acosW = m.sales ? Math.min(100, m.acos / (t * 2) * 100) : 100;
     const acosColor = m.acos <= t ? 'var(--good)' : m.acos <= t * 1.3 ? 'var(--warn)' : 'var(--crit)';
     const tiles = [
-      ['SP ad spend', moneyK(m.spend), delta(m.spend, p && p.spend, null), 'var(--series-2)'],
-      ['SP ad sales', moneyK(m.sales), delta(m.sales, p && p.sales, true), 'var(--series-1)'],
-      ['ACOS', pct(m.acos), delta(m.acos, p && p.acos, false), null, `<div class="target-bar" title="Target ${r.settings.targetAcos}%"><span style="width:${acosW}%;background:${acosColor}"></span><b style="left:50%"></b></div>`, `target ${r.settings.targetAcos}%`],
+      ['Ad spend', moneyK(m.spend), delta(m.spend, p && p.spend, null), 'var(--series-2)'],
+      ['Ad sales', moneyK(m.sales), delta(m.sales, p && p.sales, true), 'var(--series-1)'],
+      ['ACOS', m.sales ? pct(m.acos) : '—', delta(m.acos, p && p.acos, false), null, `<div class="target-bar" title="Target ${r.settings.targetAcos}%"><span style="width:${acosW}%;background:${acosColor}"></span><b style="left:50%"></b></div>`, `target ${r.settings.targetAcos}%`],
       ['ROAS', m.roas.toFixed(2) + 'x', delta(m.roas, p && p.roas, true)],
       ['Orders', int(m.orders), delta(m.orders, p && p.orders, true), null, '', `${int(m.units)} units`],
       ['Avg. CPC', money(m.cpc), delta(m.cpc, p && p.cpc, false), null, '', `${int(m.clicks)} clicks`],
-      ['CTR', pct(mb.ctr, 2), winMode ? '' : delta(mb.ctr, p && p.ctr, true), null, '', winMode ? `bulk file · ${int(mb.impressions)} impr.` : `${int(mb.impressions)} impr.`],
-      ['Conversion rate', pct(m.cvr), delta(m.cvr, p && p.cvr, true), null, '', `AOV ${money(m.aov)}`],
+      v.type === 'sb' ? ['New-to-brand', b.ntbPct ? pct(b.ntbPct, 0) : '—', '', null, '', b.ntbPct ? `${int(b.ntbOrders)} orders · ${moneyK(b.ntbSales)}` : 'of orders'] : v.type === 'all' ? ['Sponsored Brands', m.spend ? pct(b.total.spend / m.spend, 0) : '—', '', null, '', 'of ad spend']
+        : ['CTR', pct(mb.ctr, 2), winMode ? '' : delta(mb.ctr, p && p.ctr, true), null, '', winMode ? `bulk file · ${int(mb.impressions)} impr.` : `${int(mb.impressions)} impr.`],
+      v.type === 'sb' ? ['Top of search', b.tosIS ? pct(b.tosIS) : '—', '', null, '', `share · ${int(m.impressions)} impr.`] : ['Conversion rate', pct(m.cvr), delta(m.cvr, p && p.cvr, true), null, '', `AOV ${money(m.aov)}`],
     ];
     return `<div class="kpis">${tiles.slice(0, compact ? 4 : 8).map(([l, v, d, c, extra, foot]) => `<div class="card kpi"><div class="lbl">${c ? `<i style="background:${c}"></i>` : ''}${l}</div><div class="val num">${v}</div><div class="foot">${d}${d && p ? `<span>${esc(base.label)}</span>` : ''}${!d && foot ? `<span>${foot}</span>` : ''}</div>${extra || ''}</div>`).join('')}</div>`;
   }
   function healthCard(r) {
     const s = r.health; const C = 2 * Math.PI * 54; const col = s >= 75 ? 'var(--good)' : s >= 50 ? 'var(--warn)' : 'var(--crit)';
     const lbl = s >= 75 ? 'Healthy' : s >= 50 ? 'Needs attention' : 'At risk';
-    return `<div class="card"><div class="card-h"><h3>Account health</h3><span class="spacer"></span><span class="tag ${s >= 75 ? 'good' : s >= 50 ? 'warn' : 'crit'}">${icon(s >= 75 ? 'check' : 'alert')}${lbl}</span></div><div class="card-b"><div class="health">
+    return `<div class="card"><div class="card-h"><h3>Account health</h3>${r.sb ? '<span class="sub" title="Based on Sponsored Products">SP</span>' : ''}<span class="spacer"></span><span class="tag ${s >= 75 ? 'good' : s >= 50 ? 'warn' : 'crit'}">${icon(s >= 75 ? 'check' : 'alert')}${lbl}</span></div><div class="card-b"><div class="health">
       <div class="ring"><svg width="132" height="132" viewBox="0 0 132 132"><circle cx="66" cy="66" r="54" fill="none" stroke="var(--surface-3)" stroke-width="12"/><circle cx="66" cy="66" r="54" fill="none" stroke="${col}" stroke-width="12" stroke-linecap="round" stroke-dasharray="${C * s / 100} ${C}"/></svg><div class="lab"><div><b class="num">${s}</b><small>of 100</small></div></div></div>
       <div class="hparts">${r.healthParts.map((h) => `<div class="hpart"><div class="row"><span>${h.label}</span><span class="num">${Math.round(h.score * h.weight)}/${h.weight}</span></div><div class="meter"><span style="width:${h.score * 100}%"></span></div></div>`).join('')}</div>
     </div></div></div>`;
@@ -623,32 +676,34 @@
 
   // ------------------------------------------------------------ OVERVIEW
   function vOverview() {
-    const r = S.result; const sel = r.recs.filter((x) => x.selected && !x.infoOnly);
-    const catCounts = {}; sel.forEach((x) => { catCounts[x.category] = (catCounts[x.category] || 0) + 1; });
+    const r = S.result; const v = adView(); const top = topCampaigns(v); const sel = r.recs.filter((x) => x.selected && !x.infoOnly);
+    const catCounts = {}; sel.forEach((x) => { const k = viewCat(x); catCounts[k] = (catCounts[k] || 0) + 1; });
     const sdIdle = r.other.filter((o) => o.enabled && o.m.impressions === 0);
     const extraInsights = sdIdle.map((o) => ({ kind: 'warning', title: `${o.type}: ${o.enabled} enabled campaign${o.enabled > 1 ? 's' : ''} with zero impressions`, text: `${o.names.join(', ')} is live but got no impressions this period. Check its bids, targeting and creative approval.` }));
     return `
     <div class="hero">
       <div><h2>${esc(S.client.name)} · ${esc(winLabel() || periodLabel(S.period))}</h2>
-        <p>${r.period.days}-day ${r.sb ? 'Sponsored Products and Sponsored Brands' : 'Sponsored Products'} review. ${int(r.counts.campaigns)} campaigns, ${int(r.counts.terms)} search terms${r.sb ? ` and ${int(r.sb.keywords.length)} SB keywords` : ''} analysed, ${sel.length} recommended changes ready to apply.</p>
+        <p>${r.period.days}-day ${r.sb ? 'Sponsored Products and Sponsored Brands' : 'Sponsored Products'} review. ${int(r.counts.campaigns + (r.sb ? r.sb.campaigns.length : 0))} campaigns, ${int(r.counts.terms + (r.sb ? r.sb.terms.length : 0))} search terms analysed, ${sel.length} recommended changes ready to apply.</p>
         <div class="meta"><span class="pill">Target ACOS ${r.settings.targetAcos}%</span>${sourcePills(r)}${compareBase() ? `<span class="pill">Compared ${esc(compareBase().label.replace(/^vs /, 'with '))}</span>` : ''}</div></div>
       <div class="spacer"></div>
       <button class="btn" data-view-go="actions">${icon('actions')} Review action plan</button>
     </div>
+    ${r.sb ? `<div class="toolbar mt" style="margin-bottom:0">${adSeg(true, adType())}</div>` : ''}
+    ${daysDiffer() ? `<div class="notice mt" style="margin-bottom:0">${icon('info')}<span>${daysDiffer()}</span></div>` : ''}
     <div class="mt">${kpiTiles(r, compareBase())}</div>
     <div class="grid g-main mt">
-      <div class="card"><div class="card-h"><h3>Daily performance</h3><span class="sub">${r.window.mode === 'window' ? `from ${r.window.reports} search term report${r.window.reports > 1 ? 's' : ''}` : 'from search term report'}</span><span class="spacer"></span>${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="card-b">${r.daily.length ? '<div class="chart-wrap"><canvas id="chDaily"></canvas></div>' : '<div class="empty small">Upload a search term report with dates to see the daily trend.</div>'}</div></div>
+      <div class="card"><div class="card-h"><h3>Daily performance</h3><span class="sub">${r.window.mode === 'window' ? `from ${r.window.reports} search term report${r.window.reports > 1 ? 's' : ''}` : 'from search term report'}</span><span class="spacer"></span>${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="card-b">${v.daily.length ? '<div class="chart-wrap"><canvas id="chDaily"></canvas></div>' : '<div class="empty small">Upload a search term report with dates to see the daily trend.</div>'}</div></div>
       ${healthCard(r)}
     </div>
     <div class="grid g-main mt">
-      <div class="card"><div class="card-h"><h3>Campaign spend vs sales</h3>${topCampaigns(r).length < r.campaigns.length ? `<span class="sub">top ${topCampaigns(r).length} of ${r.campaigns.length}</span>` : ''}<span class="spacer"></span>${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="card-b"><div class="chart-wrap" style="height:${Math.max(220, topCampaigns(r).length * 46 + 40)}px"><canvas id="chCamp"></canvas></div></div></div>
+      <div class="card"><div class="card-h"><h3>Campaign spend vs sales</h3>${top.length < v.campaigns.length ? `<span class="sub">top ${top.length} of ${v.campaigns.length}</span>` : ''}<span class="spacer"></span>${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="card-b"><div class="chart-wrap" style="height:${Math.max(220, top.length * 46 + 40)}px"><canvas id="chCamp"></canvas></div></div></div>
       <div class="card"><div class="card-h"><h3>Optimisation queue</h3><span class="sub">selected changes</span><span class="spacer"></span><a data-view-go="actions" style="cursor:pointer;font-weight:600;font-size:12.5px">Open →</a></div><div class="card-b">
-        <div class="opt-tiles">${['bid', 'harvest', 'negative', 'placement', 'budget', r.sb ? 'sbBid' : 'productAd'].map((k) => `<div class="opt-tile" data-go-cat="${k}"><b class="num">${k === 'sbBid' ? r.recs.filter((x) => x.sb && (x.selected || x.infoOnly)).length : catCounts[k] || 0}</b><span>${CATS[k].label}</span></div>`).join('')}</div>${queueNote(r)}
+        <div class="opt-tiles">${['bid', 'harvest', 'negative', 'placement', 'budget', 'create'].map((k) => `<div class="opt-tile" data-go-cat="${k}"><b class="num">${catCounts[k] || 0}</b><span>${CATS[k].label}</span></div>`).join('')}</div>${queueNote(r)}
         <div style="margin-top:14px;padding:14px;border-radius:12px;background:var(--good-soft);color:var(--good-ink)"><div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em">Estimated waste cut</div><div style="font-size:24px;font-weight:800" class="num">${money(savingsOf(r.recs), 0)}<span style="font-size:13px;font-weight:600"> / 14 days</span></div><div class="small">Projected from this period's spend on the targets being cut.</div></div>
         ${isAdmin() ? `<button class="btn primary" style="width:100%;justify-content:center;margin-top:12px" data-act="download">${icon('download')} Download bulk file</button>` : ''}
       </div></div>
     </div>
-    ${r.sb ? sbSnapshot(r) : ''}
+    ${adTypeCard(r)}${sbHint()}
     <div class="grid g-2 mt">
       ${insightsCard(extraInsights.concat(r.insights))}
       ${aiCard()}
@@ -664,12 +719,6 @@
     if (S.sbMeta) out.push(`<span class="pill">Sponsored Brands · ${S.sbMeta.coveredDays}/${S.sbMeta.days} days</span>`);
     return out.join('');
   }
-  function sbSnapshot(r) {
-    const b = r.sb; const m = b.total;
-    const tiles = [['SB spend', moneyK(m.spend)], ['SB sales', moneyK(m.sales)], ['SB ACOS', m.sales ? pct(m.acos) : '—'], ['Orders', int(m.orders)], ['New-to-brand', b.ntbPct ? pct(b.ntbPct, 0) : '—'], ['Top-of-search share', b.tosIS ? pct(b.tosIS, 1) : '—']];
-    return `<div class="card mt"><div class="card-h"><h3>${icon('brands').replace('<svg', '<svg width="16" height="16" style="color:var(--brand)"')} Sponsored Brands</h3><span class="sub">${b.campaigns.length} campaigns · ${b.keywords.length} keywords${b.scaled ? ' · summary report prorated to these dates' : ''}</span><span class="spacer"></span><a data-view-go="brands" style="cursor:pointer;font-weight:600;font-size:12.5px">Open →</a></div>
-      <div class="card-b"><div class="mini-kpis">${tiles.map(([l, v]) => `<div><span>${l}</span><b class="num">${v}</b></div>`).join('')}</div></div></div>`;
-  }
   function aiCard() {
     const ai = (S.period && S.period.ai) || {};
     const has = S.me.ai; if (!isAdmin()) delete ai.internal; // the server already withholds it from clients
@@ -678,14 +727,14 @@
         `<div class="ai-box">${aiHtml(ruleSummary())}</div>${has ? '' : `<p class="small muted" style="margin-top:12px">${isAdmin() ? 'Add OPENAI_API_KEY in Railway to generate AI-written summaries.' : ''}</p>`}`}</div></div>`;
   }
   function ruleSummary() {
-    const r = S.result; const m = r.total; const t = r.settings.targetAcos / 100;
-    const sel = r.recs.filter((x) => (x.selected || x.done) && !x.infoOnly);
-    const cnt = (c) => sel.filter((x) => x.category === c).length;
+    const r = S.result; const m = adView('all').m; const t = r.settings.targetAcos / 100;
+    const sel = r.recs.filter((x) => (x.selected || x.done) && (!x.infoOnly || x.sb));
+    const cnt = (c) => sel.filter((x) => viewCat(x) === c).length;
     const best = E.topCampaign(r.campaigns, t);
     const lines = [];
-    lines.push(`Over ${r.period.days} days, ${money(m.spend)} in Sponsored Products spend generated ${money(m.sales)} in sales from ${int(m.orders)} orders: a ${pct(m.acos)} ACOS (${m.roas.toFixed(2)}x ROAS) against a ${r.settings.targetAcos}% target.`);
-    const cb = compareBase(); if (cb) { const p = cb.m; lines.push(`Compared with the ${cb.label.replace(/^vs /, '')}, sales are ${m.sales >= p.sales ? 'up' : 'down'} ${pct(Math.abs(m.sales - p.sales) / (p.sales || 1), 0)} and ACOS moved from ${pct(p.acos)} to ${pct(m.acos)}.`); }
-    if (r.sb) { const b = r.sb.total; lines.push(`Sponsored Brands added ${money(b.sales)} in sales on ${money(b.spend)} spend (${pct(b.acos)} ACOS)${r.sb.ntbPct ? `, with ${pct(r.sb.ntbPct, 0)} of orders from new-to-brand customers` : ''}.`); }
+    lines.push(`Over ${r.period.days} days, ${money(m.spend)} in ${r.sb ? 'ad' : 'Sponsored Products'} spend generated ${money(m.sales)} in sales from ${int(m.orders)} orders: a ${pct(m.acos)} ACOS (${m.roas.toFixed(2)}x ROAS) against a ${r.settings.targetAcos}% target.`);
+    const cb = compareBase('all'); if (cb) { const p = cb.m; lines.push(`Compared with the ${cb.label.replace(/^vs /, '')}, sales are ${m.sales >= p.sales ? 'up' : 'down'} ${pct(Math.abs(m.sales - p.sales) / (p.sales || 1), 0)} and ACOS moved from ${pct(p.acos)} to ${pct(m.acos)}.`); }
+    if (r.sb) { const b = r.sb.total; lines.push(`Sponsored Brands is ${money(b.sales)} of those sales, on ${money(b.spend)} spend (${pct(b.acos)} ACOS)${r.sb.ntbPct ? `, with ${pct(r.sb.ntbPct, 0)} of orders from new-to-brand customers` : ''}.`); }
     if (best) lines.push(`Strongest campaign: ${best.name}, with ${money(best.m.sales)} in sales at ${pct(best.m.acos)} ACOS.`);
     lines.push('');
     lines.push('This cycle:'); const n = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`;
@@ -695,14 +744,13 @@
     if (cnt('placement')) lines.push(`• Rebalancing ${n(cnt('placement'), 'placement bid adjustment')} toward the placements that convert.`);
     if (cnt('budget')) lines.push(`• Updating ${n(cnt('budget'), 'campaign budget')}.`);
     if (cnt('productAd')) lines.push(`• Pausing ${n(cnt('productAd'), 'product ad')} losing money in shared ad groups.`);
-    const sbN = cnt('sbBid') + cnt('sbPause') + cnt('sbNegative'); const sbI = r.recs.filter((x) => x.sb && x.infoOnly).length;
-    if (sbN || sbI) lines.push(`• Tuning ${n(sbN + sbI, 'Sponsored Brands keyword')}: bids toward the ${r.settings.targetAcos}% target and pauses where spend has no orders.`);
+    if (cnt('create')) lines.push(`• Creating new campaigns and ads (${cnt('create')}), so more keywords and products get a budget of their own.`);
     lines.push('');
     lines.push(m.acos > t ? `Expected outcome: lower ACOS next period as wasted spend is cut, with sales held steady by the new Exact campaigns.` : `Expected outcome: more sales at a similar ACOS as budget shifts to the winning targets.`);
     return lines.join('\n');
   }
   // the chart's height follows the bars it draws: a canvas for hundreds of campaigns is more than a browser can show
-  const topCampaigns = (r) => { const l = r.campaigns.filter((c) => c.m.spend > 0 || c.m.sales > 0); return (l.length ? l : r.campaigns).slice(0, 12); };
+  const topCampaigns = (v) => { const l = v.campaigns.filter((c) => c.m.spend > 0 || c.m.sales > 0); return (l.length ? l : v.campaigns).slice(0, 12); };
   /** Why the queue is empty, in one line. */
   function queueNote(r) {
     if (r.recs.some((x) => x.selected && !x.infoOnly && !x.done)) return '';
@@ -711,12 +759,12 @@
     return `<p class="small muted" style="margin:12px 0 0">${t}. <a data-view-go="actions" style="cursor:pointer;font-weight:600">${open || done || wait ? 'Open the plan' : 'See why'} →</a></p>`;
   }
   function pOverview() {
-    const r = S.result; const base = chartBase();
-    if (r.daily.length) {
-      mkChart('chDaily', { type: 'line', data: { labels: r.daily.map((d) => fmtDate(d.date)), datasets: [lineDs('Sales', r.daily.map((d) => +d.sales.toFixed(2)), cssVar('--series-1')), lineDs('Spend', r.daily.map((d) => +d.spend.toFixed(2)), cssVar('--series-2'))] },
-        options: Object.assign(base, { plugins: Object.assign(base.plugins, { tooltip: Object.assign(base.plugins.tooltip, { callbacks: { label: (c) => ` ${c.dataset.label}: ${money(c.parsed.y)}`, afterBody: (items) => { const d = r.daily[items[0].dataIndex]; return [`ACOS: ${d.sales ? pct(d.acos) : '—'}`, `Orders: ${d.orders.toFixed(0)}`]; } } }) }), scales: Object.assign(base.scales, { y: Object.assign(base.scales.y, { ticks: { callback: (v) => moneyTick(v) } }) }) }) });
+    const v = adView(); const base = chartBase();
+    if (v.daily.length) {
+      mkChart('chDaily', { type: 'line', data: { labels: v.daily.map((d) => fmtDate(d.date)), datasets: [lineDs('Sales', v.daily.map((d) => +d.sales.toFixed(2)), cssVar('--series-1')), lineDs('Spend', v.daily.map((d) => +d.spend.toFixed(2)), cssVar('--series-2'))] },
+        options: Object.assign(base, { plugins: Object.assign(base.plugins, { tooltip: Object.assign(base.plugins.tooltip, { callbacks: { label: (c) => ` ${c.dataset.label}: ${money(c.parsed.y)}`, afterBody: (items) => { const d = v.daily[items[0].dataIndex]; return [`ACOS: ${d.sales ? pct(d.acos) : '—'}`, `Orders: ${d.orders.toFixed(0)}`]; } } }) }), scales: Object.assign(base.scales, { y: Object.assign(base.scales.y, { ticks: { callback: (v) => moneyTick(v) } }) }) }) });
     }
-    const cs = topCampaigns(r); const b2 = chartBase();
+    const cs = topCampaigns(v); const b2 = chartBase();
     mkChart('chCamp', { type: 'bar', data: { labels: cs.map((c) => c.name.length > 34 ? c.name.slice(0, 33) + '…' : c.name), datasets: [barDs('Sales', cs.map((c) => c.m.sales), cssVar('--series-1')), barDs('Spend', cs.map((c) => c.m.spend), cssVar('--series-2'))] },
       options: Object.assign(b2, { indexAxis: 'y', interaction: { mode: 'index', axis: 'y', intersect: false }, plugins: Object.assign(b2.plugins, { tooltip: Object.assign(b2.plugins.tooltip, { callbacks: { title: (it) => cs[it[0].dataIndex].name, label: (c) => ` ${c.dataset.label}: ${money(c.parsed.x)}`, afterBody: (it) => { const c = cs[it[0].dataIndex]; return [`ACOS: ${c.m.sales ? pct(c.m.acos) : 'no sales'}`, `Orders: ${c.m.orders}`]; } } }) }),
         scales: { x: { grid: { color: cssVar('--grid') }, border: { display: false }, beginAtZero: true, ticks: { callback: (v) => moneyTick(v) } }, y: { grid: { display: false }, border: { color: cssVar('--axis') } } } }) });
@@ -742,7 +790,7 @@
       brand: S.client.name, period: { start: r.period.start, end: r.period.end, days: r.period.days }, currency: CUR, targetAcosPct: r.settings.targetAcos,
       planBasis: S.plan.plan ? { resultsUpTo: S.plan.plan.spEnd || S.plan.plan.kwEnd || null, waitingForData: S.plan.plan.waiting.length, acosSteps: S.plan.plan.step && S.plan.plan.step.aim > S.plan.plan.step.goal + 0.001 ? { nowPct: isFinite(S.plan.plan.step.now) ? +(S.plan.plan.step.now * 100).toFixed(1) : null, thisRoundAimsForPct: +(S.plan.plan.step.aim * 100).toFixed(1), targetPct: +(S.plan.plan.step.goal * 100).toFixed(1), note: 'On purpose the plan lowers ACOS in steps so the ads keep selling. Do not advise going straight to the target.' } : null, almostStopped: (S.plan.plan.stops || []).slice(0, 5).map((x) => x.campaign), cutsOnHold: (S.plan.plan.holds || []).slice(0, 5).map((x) => x.campaign), earlierChanges: [...planOutcomes().values()].reduce((a, o) => { a[o.r] = (a[o.r] || 0) + 1; return a; }, {}) } : null,
       analysisWindow: r.window.mode === 'window' ? { start: r.window.start, end: r.window.end, custom: !!r.window.custom, days: r.window.days, coveredDays: r.window.coveredDays, reports: r.window.reports, note: 'Search-term, target and campaign numbers are for these dates.', placementAndProductDates: { start: pd.start || null, end: pd.end || null, note: 'Placement and product numbers come from the bulk file and cover these dates instead: never compare them with the campaign totals above.' } } : 'upload period',
-      totals: sm(r.total), comparedWith: compareBase() ? { label: compareBase().label, ...sm(E.derive(Object.assign(E.emptyM(), compareBase().m))) } : null, healthScore: r.health,
+      totals: sm(adView('all').m), byAdType: r.sb ? { sponsoredProducts: sm(r.total), sponsoredBrands: sm(r.sb.total) } : null, comparedWith: compareBase('all') ? { label: compareBase('all').label, ...sm(E.derive(Object.assign(E.emptyM(), compareBase('all').m))) } : null, healthScore: r.health,
       weeklyTimeline: { note: 'Rows with kind "week" are calendar weeks, days = days with data. Rows with kind "summary" are one total for the dates given, not split by week: they continue the timeline.', sponsoredProducts: weekly('sp').slice(-16).map((w) => ({ from: w.start, to: w.end, kind: w.kind, days: w.days, ...sm(w.m) })), sponsoredBrands: weekly('sb').slice(-16).map((w) => ({ from: w.start, to: w.end, kind: w.kind, days: w.days, ...sm(w.m) })) },
       sponsoredBrands: r.sb ? { totals: sm(r.sb.total), newToBrandOrdersPct: share(r.sb.ntbPct), topOfSearchImpressionSharePct: share(r.sb.tosIS),
         campaigns: r.sb.campaigns.slice(0, 15).map((c) => ({ name: c.name, ...sm(c.m), ntbPct: share(c.ntbPct) })),
@@ -752,17 +800,17 @@
       topConvertingTerms: r.terms.filter((t) => t.m.orders).sort((a, b) => b.m.sales - a.m.sales).slice(0, 15).map((t) => ({ term: t.term, campaign: t.campaignName, ...sm(t.m) })),
       topWastedTerms: r.terms.filter((t) => !t.m.orders).slice(0, 15).map((t) => ({ term: t.term, campaign: t.campaignName, ...sm(t.m) })),
       wastedSpendNoOrders: r.wastedSpend,
-      actionPlan: r.recs.filter((x) => ((x.selected || x.done) && !x.infoOnly) || (x.sb && x.infoOnly)).slice(0, 50).map((x) => ({ status: x.done ? 'already applied in Amazon' : 'planned', type: CATS[x.category].label + (x.infoOnly ? ' (manual)' : ''), campaign: x.campaignName, target: x.target, from: x.current, to: x.proposed, why: x.reason })),
+      actionPlan: r.recs.filter((x) => ((x.selected || x.done) && !x.infoOnly) || (x.sb && x.infoOnly)).slice(0, 50).map((x) => ({ status: x.done ? 'already applied in Amazon' : 'planned', type: (x.sb ? 'Sponsored Brands ' : '') + CATS[x.category].label + (x.infoOnly ? ' (manual)' : ''), campaign: x.campaignName, target: x.target, contains: x.spec ? E.specText(x.spec) : undefined, from: x.current, to: x.proposed, why: x.reason })),
       insights: r.insights.slice(0, 10).map((i) => i.title + ': ' + i.text),
     };
   }
 
   // ------------------------------------------------------------ ACTION PLAN
   // a harvest's paired source-campaign negative is shown with the harvests, not with the waste negatives
-  const viewCat = (r) => (r.isolation ? 'harvest' : r.category);
+  const viewCat = (r) => (r.isolation ? 'harvest' : CATS[r.category].of || r.category);
   function filteredRecs() {
-    const u = S.ui; const q = u.q.toLowerCase();
-    return S.result.recs.filter((r) => (u.done === 'all' || (u.done === 'done') === !!r.done) && (u.cat === 'all' || viewCat(r) === u.cat) && (u.prio === 'all' || r.priority === u.prio) && (!u.selOnly || r.selected) && (!q || (r.target + ' ' + r.campaignName + ' ' + r.adGroupName + ' ' + r.reason).toLowerCase().includes(q)));
+    const u = S.ui; const q = u.q.toLowerCase(); const ad = planAd();
+    return S.result.recs.filter((r) => (ad === 'all' || (ad === 'sb') === !!r.sb) && (u.done === 'all' || (u.done === 'done') === !!r.done) && (u.cat === 'all' || viewCat(r) === u.cat) && (u.prio === 'all' || r.priority === u.prio) && (!u.selOnly || r.selected) && (!q || (r.target + ' ' + r.campaignName + ' ' + r.adGroupName + ' ' + r.reason + (r.spec ? ' ' + JSON.stringify(r.spec.groups) : '')).toLowerCase().includes(q)));
   }
   function changeCell(r) {
     const editable = isAdmin() && !!r.unit && !r.infoOnly && !r.done;
@@ -771,7 +819,7 @@
     }
     const fmtv = (v) => (r.unit === '$' ? money(+v) : v + '%');
     const d = r.current ? (r.proposed - r.current) / r.current : null;
-    return `<span class="chg">${r.current !== null && r.current !== undefined ? `<span class="from num">${fmtv(r.current)}</span> →` : '<span class="muted small">new</span>'} ${editable ? `<input class="num ${r.proposed !== r.original ? 'edited' : ''}" type="number" step="${r.unit === '$' ? '0.01' : '1'}" min="0" value="${r.proposed}" data-edit="${r.id}" aria-label="New value">${r.unit === '%' ? '%' : ''}` : `<b class="num">${fmtv(r.proposed)}</b>`}</span>${d !== null && isFinite(d) && r.current ? ` <span class="pct ${d > 0 ? 'up' : 'down'}">${d > 0 ? '+' : ''}${(r.unit === '%' ? (r.proposed - r.current) + ' pts' : (d * 100).toFixed(0) + '%')}</span>` : ''}`;
+    return `<span class="chg">${r.current !== null && r.current !== undefined ? `<span class="from num">${fmtv(r.current)}</span> →` : '<span class="muted small">new</span>'} ${editable ? `<input class="num ${r.proposed !== r.original ? 'edited' : ''}" type="number" step="${r.unit === '$' ? '0.01' : '1'}" min="0" value="${r.proposed}" data-edit="${r.id}" aria-label="New value">${r.unit === '%' ? '%' : ''}` : `<b class="num">${fmtv(r.proposed)}</b>`}</span>${r.spec ? ' <span class="small muted">a day</span>' : ''}${d !== null && isFinite(d) && r.current ? ` <span class="pct ${d > 0 ? 'up' : 'down'}">${d > 0 ? '+' : ''}${(r.unit === '%' ? (r.proposed - r.current) + ' pts' : (d * 100).toFixed(0) + '%')}</span>` : ''}`;
   }
   const prioTag = (p, x) => `<span ${x && x.stake > 0 ? `title="Worth about ${money(x.stake, 0)} per 14 days" ` : ''}class="tag ${p === 'high' ? 'crit' : p === 'medium' ? 'warn' : 'neutral'}">${p === 'high' ? icon('up') : ''}${p[0].toUpperCase() + p.slice(1)}</span>`;
   function vActions() {
@@ -779,7 +827,7 @@
     const nDone = all.filter((x) => x.done).length;
     if ((!nDone && S.ui.done === 'done') || (!wait.length && S.ui.done === 'wait')) S.ui.done = 'open';
     const onWait = S.ui.done === 'wait';
-    const inState = all.filter((x) => S.ui.done === 'all' || (S.ui.done === 'done') === !!x.done);
+    const ad = planAd(); const inState = all.filter((x) => (ad === 'all' || (ad === 'sb') === !!x.sb) && (S.ui.done === 'all' || (S.ui.done === 'done') === !!x.done));
     const counts = {}; inState.forEach((x) => { const k = viewCat(x); counts[k] = (counts[k] || 0) + 1; });
     const list = filteredRecs();
     const admin = isAdmin();
@@ -793,15 +841,17 @@
       { k: 'imp', label: 'Impact', n: true, sv: (x) => x.impact.value || 0 },
     ].filter(Boolean);
     const rowHtml = (x) => `<tr class="${x.done ? 'is-done' : x.selected ? '' : 'sel-off'}">
-      ${admin ? `<td>${x.done ? `<span class="done-tick" title="Applied in Amazon">${icon('check')}</span>` : x.infoOnly ? '' : `<input type="checkbox" class="cb" data-sel="${x.id}" ${x.selected ? 'checked' : ''} aria-label="Apply">`}</td>` : ''}
-      <td>${prioTag(x.priority, x)}</td>
-      <td><span class="tag brand">${icon(CATS[x.category].icon)}${x.isolation ? 'Harvest pair' : CATS[x.category].label}</span><div class="small muted" style="margin-top:4px;max-width:150px">${esc(x.action)}</div></td>
+      ${admin ? `<td>${x.done ? `<span class="done-tick" title="Applied in Amazon">${icon('check')}</span>` : x.infoOnly || x.problem ? '' : `<input type="checkbox" class="cb" data-sel="${x.id}" ${x.selected ? 'checked' : ''} aria-label="Apply">`}</td>` : ''}
+      <td>${x.custom ? '<span class="tag neutral">Added</span>' : prioTag(x.priority, x)}</td>
+      <td><span class="tag brand">${icon(CATS[x.category].icon)}${x.isolation ? 'Harvest pair' : CATS[x.category].label}</span>${x.sb ? ` ${sbTag}` : ''}<div class="small muted" style="margin-top:4px;max-width:150px">${esc(x.action)}</div></td>
       <td class="name"><span class="trunc" style="max-width:200px" title="${esc(x.campaignName)}">${esc(x.campaignName)}</span>${x.adGroupName && x.adGroupName !== x.campaignName ? `<small class="trunc" style="max-width:200px">${esc(x.adGroupName)}</small>` : ''}</td>
-      <td class="wrap"><b style="color:var(--text);font-size:13px">${esc(x.target)}</b> <span class="small muted">· ${esc(x.targetType)}</span>${x.isolation ? ' <span class="tag neutral" title="Applied only together with the harvest of the same term">paired with harvest</span>' : ''}${x.done ? ` <span class="tag good">Done ${new Date(x.done.at).toLocaleDateString([], { month: 'short', day: 'numeric' })}${x.done.v !== undefined && x.done.v !== null && x.unit && x.done.v !== x.proposed ? ` · applied ${x.unit === '$' ? money(+x.done.v) : x.done.v + '%'}` : ''}</span>${admin ? ` <button class="linkish" data-undo-one="${esc(x.key)}">undo</button>` : ''}` : ''}<div style="margin-top:3px">${esc(x.reason)}</div></td>
+      <td class="wrap"><b style="color:var(--text);font-size:13px">${esc(x.target)}</b> <span class="small muted">· ${esc(x.targetType)}</span>${x.isolation ? ' <span class="tag neutral" title="Applied only together with the harvest of the same term">paired with harvest</span>' : ''}${x.done ? ` <span class="tag good">Done ${new Date(x.done.at).toLocaleDateString([], { month: 'short', day: 'numeric' })}${x.done.v !== undefined && x.done.v !== null && x.unit && x.done.v !== x.proposed ? ` · applied ${x.unit === '$' ? money(+x.done.v) : x.done.v + '%'}` : ''}</span>${admin ? ` <button class="linkish" data-undo-one="${esc(x.key)}">undo</button>` : ''}` : ''}${x.edited && !x.done ? ' <span class="tag neutral">Edited</span>' : ''}<div style="margin-top:3px">${esc(x.reason)}</div>${x.spec ? specDetails(x) : ''}${x.problem ? `<div class="spec-bad">${icon('alert')}${esc(x.problem)}</div>` : ''}${x.spec && admin && !x.done ? `<button class="linkish" data-edit-spec="${x.id}">Edit</button>` : ''}</td>
       <td>${changeCell(x)}</td>
       <td class="n">${x.impact.type === 'savings' && x.impact.value > 0 ? `<span class="tag good">−${money(x.impact.value, 0)}</span>` : x.impact.type === 'growth' ? '<span class="tag info">Growth</span>' : '<span class="muted">—</span>'}</td></tr>`;
     const sel = all.filter((x) => x.selected && !x.infoOnly && !x.done);
+    const hasSb = all.some((x) => x.sb); const createBtn = admin && !onWait ? `<button class="btn primary" data-act="create" title="New campaign, ad group, products or keywords">${icon('plus')} Create</button>` : '';
     return `${planBasis()}${planNotices()}${doneBar()}${brandNotice()}
+    ${hasSb && !onWait ? `<div class="toolbar">${adSeg(true, ad, true)}<span class="spacer"></span>${createBtn}</div>` : ''}
     <div class="cat-chips" ${onWait ? 'hidden' : ''}>
       <div class="cat-chip ${S.ui.cat === 'all' ? 'on' : ''}" data-cat="all"><div class="ic">${icon('actions')}</div><div><b class="num">${inState.length}</b><span>${S.ui.done === 'done' ? 'Done in Amazon' : S.ui.done === 'open' && nDone ? 'Still open' : 'All recommendations'}</span></div></div>
       ${Object.keys(CATS).filter((k) => counts[k]).map((k) => `<div class="cat-chip ${S.ui.cat === k ? 'on' : ''}" data-cat="${k}"><div class="ic">${icon(CATS[k].icon)}</div><div><b class="num">${counts[k]}</b><span>${CATS[k].label}</span></div></div>`).join('')}
@@ -812,19 +862,19 @@
       <div class="search">${icon('terms')}<input class="input" id="recQ" placeholder="Search target, campaign…" value="${esc(S.ui.q)}"></div>`}
       ${admin && S.ui.done !== 'done' && !onWait ? `<label class="small" style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" class="cb" id="selOnly" ${S.ui.selOnly ? 'checked' : ''}> Selected only</label>` : ''}
       <span class="spacer"></span>
-      ${admin && S.ui.done !== 'done' && !onWait ? `<button class="btn sm" data-act="sel-prio">Reset to recommended</button><button class="btn sm ghost" data-act="sel-none">Clear all</button>` : ''}
+      ${admin && S.ui.done !== 'done' && !onWait ? `<button class="btn sm" data-act="sel-prio">Reset to recommended</button><button class="btn sm ghost" data-act="sel-none">Clear all</button>` : ''}${hasSb ? '' : createBtn}
     </div>
     ${all.length || wait.length ? '' : emptyPlanWhy()}
     <div class="card">${onWait ? waitTable(wait) : table('recs', cols, list, { rowHtml, empty: all.length ? 'No recommendations match these filters.' : 'No recommendations for this data. See the check above.' })}</div>
     <div class="sticky-bar">
       <div class="stat"><b class="num">${sel.length}</b><span>changes selected</span></div><div class="sep"></div>
       <div class="stat"><b class="num">${money(savingsOf(all), 0)}</b><span>est. waste cut / 14 days</span></div><div class="sep"></div>
-      <div class="stat"><b class="num">${sel.filter((x) => x.category === 'harvest').length}</b><span>new exact keywords</span></div>
+      <div class="stat"><b class="num">${sel.filter((x) => x.spec && !x.spec.campaignId).length}</b><span>new campaigns</span></div>
       <span class="spacer"></span>
       <button class="btn" data-act="export-plan">${icon('file')} Export plan (.xlsx)</button>
       ${admin ? `<button class="btn" data-act="preview">${icon('eye')} Preview bulk rows</button><button class="btn primary" data-act="download">${icon('download')} Download bulk file</button>` : ''}
     </div>
-    <p class="small muted" style="margin-top:14px">Harvested keywords go into one manual Exact campaign per source campaign, with an ad group for each source ad group. A campaign from an earlier harvest is used again; new ones get (budget ${money(r.settings.harvestBudget, 0)}/day, "Dynamic bids - down only"), and the same SKUs. Review the edited values before uploading in Amazon Ads → Bulk operations.</p>`;
+    <p class="small muted" style="margin-top:14px">Harvested keywords go into one manual Exact campaign per source campaign (${money(r.settings.harvestBudget, 0)} a day, same products). New campaigns are only created once you upload the bulk file in Amazon Ads. Check the values before you do.</p>`;
   }
   /** When the plan is empty, say why: the usual causes are paused campaigns or reports that don't match the bulk file. */
   function emptyPlanWhy() {
@@ -872,7 +922,7 @@
     return out.join('');
   }
   const waitTable = (list) => table('wait', [
-    { k: 'cat', label: 'Type', sv: (x) => x.category, f: (x) => `<span class="tag brand">${icon(CATS[x.category].icon)}${CATS[x.category].label}</span>` },
+    { k: 'cat', label: 'Type', sv: (x) => x.category, f: (x) => `<span class="tag brand">${icon(CATS[x.category].icon)}${CATS[x.category].label}</span>${/^sb/.test(x.category) ? ' ' + sbTag : ''}` },
     { k: 'camp', label: 'Campaign / ad group', sv: (x) => x.campaignName, f: (x) => `<b class="trunc" style="max-width:240px">${esc(x.campaignName)}</b>${x.adGroupName && x.adGroupName !== x.campaignName ? `<small class="trunc muted" style="max-width:240px">${esc(x.adGroupName)}</small>` : ''}` },
     { k: 't', label: 'Target', sv: (x) => String(x.target), f: (x) => `<b>${esc(x.target)}</b> <span class="small muted">· ${esc(x.targetType)}</span>` },
     { k: 'c', label: 'Last change', n: true, sv: (x) => x.since, f: (x) => { const v = (y) => (x.unit === '%' ? y + '%' : money(+y)); return `${x.from !== null && x.from !== undefined && x.from !== '' ? `<span class="muted">${v(x.from)}</span> → ` : ''}<b>${v(x.value)}</b><small class="muted">${fmtDateY(x.since)}</small>`; } },
@@ -901,6 +951,9 @@
   }
   function pActions() {
     $$('[data-cat]').forEach((el) => el.addEventListener('click', () => { S.ui.cat = el.dataset.cat; S.tables.recs && (S.tables.recs.page = 0); rerenderView(); }));
+    $$('[data-plan-ad]').forEach((el) => el.addEventListener('click', () => { S.ui.planAd = el.dataset.planAd; S.ui.cat = 'all'; S.tables.recs && (S.tables.recs.page = 0); rerenderView(); }));
+    $$('[data-edit-spec]').forEach((el) => el.addEventListener('click', () => createModal(S.result.recs.find((y) => y.id === el.dataset.editSpec))));
+    $$('details[data-spec]').forEach((el) => el.addEventListener('toggle', () => S.ui.specs[el.open ? 'add' : 'delete'](el.dataset.spec)));
     $$('[data-prio]').forEach((el) => el.addEventListener('click', () => { S.ui.prio = el.dataset.prio; rerenderView(); }));
     $$('[data-done-tab]').forEach((el) => el.addEventListener('click', () => { S.ui.done = el.dataset.doneTab; S.ui.cat = 'all'; rerenderView(); }));
     $$('[data-undo-batch]').forEach((el) => el.addEventListener('click', () => { if (confirm('Open these changes again? Use this if Amazon reported errors and the upload did not go through.')) undoBatch(el.dataset.undoBatch); }));
@@ -909,19 +962,20 @@
     const q = $('#recQ'); if (q) q.addEventListener('input', debounce(() => { S.ui.q = q.value; rerenderView(); $('#recQ').focus(); const v = $('#recQ').value; $('#recQ').setSelectionRange(v.length, v.length); }, 250));
     const so = $('#selOnly'); if (so) so.addEventListener('change', () => { S.ui.selOnly = so.checked; rerenderView(); });
     $$('[data-sel]').forEach((el) => el.addEventListener('change', () => { const x = S.result.recs.find((y) => y.id === el.dataset.sel); x.selected = el.checked; syncLinked(x); saveDecisions(); rerenderView(); }));
-    const sa = $('#selAllVis'); if (sa) sa.addEventListener('change', () => { filteredRecs().forEach((x) => { if (!x.infoOnly && !x.done) x.selected = sa.checked; }); syncLinked(); saveDecisions(); rerenderView(); });
+    const sa = $('#selAllVis'); if (sa) sa.addEventListener('change', () => { filteredRecs().forEach((x) => { if (!x.infoOnly && !x.done && !x.problem) x.selected = sa.checked; }); syncLinked(); saveDecisions(); rerenderView(); });
     $$('[data-edit]').forEach((el) => el.addEventListener('change', () => {
       const x = S.result.recs.find((y) => y.id === el.dataset.edit); let v = parseFloat(el.value);
       if (!isFinite(v) || v < 0) { el.value = x.proposed; return; }
       if (x.unit === '$') v = Math.round(v * 100) / 100; else v = Math.round(v);
       if (x.field === 'Bid' && (v < 0.02)) { toast(`Amazon's minimum bid is ${money(0.02)}`, true); el.value = x.proposed; return; }
-      x.proposed = v; x.selected = true; saveDecisions(); rerenderView();
+      if (x.field === 'Daily Budget' && v < 1) { toast(`The daily budget must be at least ${money(1)}`, true); el.value = x.proposed; return; }
+      x.proposed = v; x.selected = true; checkCreates(); saveDecisions(); rerenderView();
     }));
   }
   const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
   // ------------------------------------------------------------ bulk download / preview / exports
-  function selectedForBulk() { return S.result.recs.filter((r) => r.selected && !r.infoOnly && !r.done); }
+  function selectedForBulk() { return S.result.recs.filter((r) => r.selected && !r.infoOnly && !r.done && !r.problem); }
   function fileSafe(s) { return String(s).replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, ''); }
   async function downloadBulk() {
     const sel = selectedForBulk(); if (!sel.length) { toast('Select at least one change first', true); return; }
@@ -941,11 +995,12 @@
     try { await api('PATCH', `/api/clients/${S.client.id}/periods/${S.period.id}`, { pending }); } catch { /* non-critical */ }
     try { await api('PATCH', `/api/clients/${S.client.id}/periods/${S.period.id}`, { applied: { at: new Date().toISOString(), rows: out.total, changes: sel.length } }); } catch { /* non-critical */ }
   }
+  const specLine = (s) => (s.groups || []).map((g) => [g.name + ':', (g.products || []).map((x) => x.sku || x.asin).join(', '), (g.items || []).map((x) => `${itemText(x)} (${E.isTarget(x) ? 'ASIN' : x.match} ${+x.bid || +g.bid})`).join(', ')].filter(Boolean).join(' ')).join(' | ');
   function previewBulk() {
     const sel = selectedForBulk(); const out = E.buildBulkRows(S.plan, sel);
     const allRows = out.sheets.flatMap((sh) => sh.rows.map((o) => Object.assign({ _sheet: sh.name }, o)));
     const multi = out.sheets.filter((sh) => sh.rows.length).length > 1;
-    const show = (multi ? ['Product'] : []).concat(['Entity', 'Operation', 'Campaign ID', 'Ad Group ID', 'Keyword ID', 'Product Targeting ID', 'Campaign Name', 'Ad Group Name', 'State', 'Daily Budget', 'SKU', 'Ad Group Default Bid', 'Bid', 'Keyword Text', 'Match Type', 'Bidding Strategy', 'Placement', 'Percentage', 'Product Targeting Expression']).filter((h) => out.sheets.some((sh) => sh.headers.some((x) => x.toLowerCase() === h.toLowerCase())));
+    const show = (multi ? ['Product'] : []).concat(['Entity', 'Operation', 'Campaign ID', 'Ad Group ID', 'Keyword ID', 'Product Targeting ID', 'Campaign Name', 'Ad Group Name', 'Portfolio ID', 'Start Date', 'Targeting Type', 'State', 'Daily Budget', 'SKU', 'Ad Group Default Bid', 'Bid', 'Keyword Text', 'Match Type', 'Bidding Strategy', 'Placement', 'Percentage', 'Product Targeting Expression']).filter((h) => out.sheets.some((sh) => sh.headers.some((x) => x.toLowerCase() === h.toLowerCase())));
     const cell = (o, h) => { const k = Object.keys(o).find((x) => x.toLowerCase() === h.toLowerCase()); return k === undefined ? '' : o[k]; };
     const byE = {}; allRows.forEach((o) => { const k = `${multi && o._sheet !== 'Sponsored Products Campaigns' ? 'SB ' : ''}${o.Operation} ${o.Entity}`; byE[k] = (byE[k] || 0) + 1; });
     modal(`Bulk file preview · ${out.total} rows`, `<div class="toolbar">${Object.entries(byE).map(([k, v]) => `<span class="tag brand">${esc(k)}: ${v}</span>`).join('')}</div>
@@ -955,58 +1010,184 @@
   }
   function exportPlan() {
     const r = S.result; const wb = XLSX.utils.book_new();
-    const m = r.total;
+    const m = adView('all').m;
     const summary = [['PrimeAMZ · Amazon Ads review'], ['Account', S.client.name], ['Period', winLabel() || periodLabel(S.period)], ['Target ACOS', r.settings.targetAcos + '%'], [],
       ['Metric', 'Value'], ['Spend', +m.spend.toFixed(2)], ['Sales', +m.sales.toFixed(2)], ['ACOS', m.sales ? +(m.acos * 100).toFixed(2) + '%' : '—'], ['ROAS', +m.roas.toFixed(2)], ['Orders', m.orders], ['Clicks', m.clicks], ['Impressions', m.impressions], ['CPC', +m.cpc.toFixed(2)], ['CTR', +(m.ctr * 100).toFixed(2) + '%'], ['CVR', +(m.cvr * 100).toFixed(2) + '%'], ['Health score', r.health], [],
       ['Insights'], ...r.insights.map((i) => [i.title, i.text])];
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(summary), 'Summary');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(r.recs.map((x) => ({ Status: x.done ? `Done ${x.done.at.slice(0, 10)}` : 'Open', Apply: x.selected && !x.infoOnly && !x.done ? 'Yes' : 'No', Priority: x.priority, Type: CATS[x.category].label, Action: x.action, Campaign: x.campaignName, 'Ad Group': x.adGroupName, Target: x.target, 'Target Type': x.targetType, Current: x.current, Proposed: x.proposed, Unit: x.unit, Reason: x.reason, Impressions: x.m.impressions, Clicks: x.m.clicks, Spend: x.m.spend, Sales: x.m.sales, Orders: x.m.orders, ACOS: x.m.sales ? +(x.m.acos * 100).toFixed(1) : '' }))), 'Action Plan');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(r.recs.map((x) => ({ Status: x.done ? `Done ${x.done.at.slice(0, 10)}` : 'Open', Apply: x.selected && !x.infoOnly && !x.done ? 'Yes' : 'No', Priority: x.priority, 'Ad type': x.sb ? 'Sponsored Brands' : 'Sponsored Products', Type: CATS[x.category].label, Action: x.action, Campaign: x.campaignName, 'Ad Group': x.adGroupName, Target: x.target, 'Target Type': x.targetType, Contents: x.spec ? specLine(x.spec) : '', Current: x.current, Proposed: x.proposed, Unit: x.unit, Reason: x.reason, Impressions: x.m.impressions, Clicks: x.m.clicks, Spend: x.m.spend, Sales: x.m.sales, Orders: x.m.orders, ACOS: x.m.sales ? +(x.m.acos * 100).toFixed(1) : '' }))), 'Action Plan');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(r.campaigns.map((c) => ({ Campaign: c.name, State: c.state, Type: c.targetingType, Strategy: c.strategy, Budget: c.budget, 'Avg Daily Spend': +c.avgDaily.toFixed(2), 'Budget Util %': +(c.util * 100).toFixed(0), Impressions: c.m.impressions, Clicks: c.m.clicks, Spend: c.m.spend, Sales: c.m.sales, Orders: c.m.orders, 'ACOS %': c.m.sales ? +(c.m.acos * 100).toFixed(1) : '', ROAS: +c.m.roas.toFixed(2), 'CTR %': +(c.m.ctr * 100).toFixed(2), 'CVR %': +(c.m.cvr * 100).toFixed(1), CPC: +c.m.cpc.toFixed(2) }))), 'Campaigns');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(termRows(r.terms)), 'Search Terms');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(termRows(adView('all').terms)), 'Search Terms');
     if (r.sb) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(r.sb.keywords.map((k) => ({ Campaign: k.campaignName, 'Ad Group': k.adGroupName, Keyword: k.keyword, 'Match Type': k.matchType, Impressions: Math.round(k.m.impressions), 'Top-of-search share %': +(k.tosIS * 100).toFixed(1), Clicks: +k.m.clicks.toFixed(1), Spend: k.m.spend, Sales: k.m.sales, Orders: +k.m.orders.toFixed(1), 'ACOS %': k.m.sales ? +(k.m.acos * 100).toFixed(1) : '', 'NTB orders %': +(k.ntbPct * 100).toFixed(1), CPC: +k.m.cpc.toFixed(2) }))), 'Sponsored Brands');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([1, 2, 3].flatMap((n) => r.ngrams[n].slice(0, 300).map((g) => ({ 'N': n, 'N-gram': g.gram, Terms: g.terms, Impressions: g.m.impressions, Clicks: g.m.clicks, Spend: g.m.spend, Sales: g.m.sales, Orders: g.m.orders, 'ACOS %': g.m.sales ? +(g.m.acos * 100).toFixed(1) : '' })))), 'N-grams');
     XLSX.writeFile(wb, `PrimeAMZ_ActionPlan_${fileSafe(S.client.name)}_${(r.period.end || '').replace(/-/g, '')}.xlsx`);
   }
-  const termRows = (ts) => ts.map((t) => ({ 'Search Term': t.term, Campaign: t.campaignName, 'Ad Group': t.adGroupName, Targeting: t.targetings.join(', '), Status: t.tag, Impressions: t.m.impressions, Clicks: t.m.clicks, 'CTR %': +(t.m.ctr * 100).toFixed(2), Spend: t.m.spend, Sales: t.m.sales, Orders: t.m.orders, 'ACOS %': t.m.sales ? +(t.m.acos * 100).toFixed(1) : '', 'CVR %': +(t.m.cvr * 100).toFixed(1), CPC: +t.m.cpc.toFixed(2) }));
+  const termRows = (ts) => ts.map((t) => ({ 'Search Term': t.term, 'Ad type': t.sb ? 'Sponsored Brands' : 'Sponsored Products', Campaign: t.campaignName, 'Ad Group': t.adGroupName, Targeting: t.targetings.join(', '), Status: t.tag, Impressions: t.m.impressions, Clicks: t.m.clicks, 'CTR %': +(t.m.ctr * 100).toFixed(2), Spend: t.m.spend, Sales: t.m.sales, Orders: t.m.orders, 'ACOS %': t.m.sales ? +(t.m.acos * 100).toFixed(1) : '', 'CVR %': +(t.m.cvr * 100).toFixed(1), CPC: +t.m.cpc.toFixed(2) }));
+
+  // ------------------------------------------------------------ create campaigns, ad groups, product ads and keywords
+  const STRATEGIES = { down: 'Dynamic bids - down only', updown: 'Dynamic bids - up and down', fixed: 'Fixed bids' };
+  const round2 = (x) => Math.round(x * 100) / 100;
+  const itemText = (x) => (E.isTarget(x) ? E.asinOf(x) || x.text || x.expression : x.text);
+  /** What a "create" row of the plan holds. */
+  function specDetails(x) {
+    const s = x.spec; const auto = /auto/i.test(s.targeting); const list = (l) => l.map((t) => `<span class="mini-chip">${t}</span>`).join('');
+    const groups = (s.groups || []).map((g) => `<div class="spec-g"><b>${esc(g.name)}</b> <span class="muted">${g.adGroupId ? 'existing ad group' : `ad group${+g.bid ? ' · bid ' + money(+g.bid) : ''}`}</span>
+      ${(g.products || []).length ? `<div>${list(g.products.map((p) => esc(p.sku || p.asin)))}</div>` : ''}${(g.items || []).length ? `<div>${list(g.items.map((i) => `${esc(itemText(i))} <i>${E.isTarget(i) ? 'ASIN' : esc(i.match)} · ${money(+i.bid || +g.bid)}</i>`))}</div>` : ''}${(g.negatives || []).length ? `<div class="muted">Negative exact: ${g.negatives.map(esc).join(', ')}</div>` : ''}</div>`).join('');
+    return `<details class="spec" data-spec="${esc(x.key)}" ${S.ui.specs.has(x.key) ? 'open' : ''}><summary>${esc(E.specText(s))}</summary>
+      ${s.campaignId ? '' : `<div class="muted">${auto ? 'Auto' : 'Manual'} · ${STRATEGIES[s.strategy] || STRATEGIES.down}</div>`}${groups}
+      ${(s.pause || []).length ? `<div class="muted">Paused in "${esc(x.campaignName)}": ${s.pause.map((p) => esc(p.text)).join(', ')}</div>` : ''}</details>`;
+  }
+  /** Each "create" row must be something Amazon accepts, also after a newer bulk file came in. */
+  function checkCreates() {
+    const l = S.plan.recs.filter((x) => x.spec); const model = S.plan._model;
+    l.forEach((x) => { x.problem = x.done ? '' : E.checkSpec(Object.assign({}, x.spec, x.unit === '$' ? { budget: +x.proposed } : {}), model, l.filter((y) => y !== x && !y.spec.campaignId && !y.done).map((y) => y.spec.name))[0] || ''; if (x.problem) x.selected = false; });
+  }
+  const skuList = () => { const m = new Map(); S.plan._model.ads.forEach((a) => { if (a.state !== 'archived' && (a.sku || a.asin)) m.set(a.sku || a.asin, { sku: a.sku, asin: a.asin }); }); return [...m.values()].sort((a, b) => String(a.sku || a.asin).localeCompare(String(b.sku || b.asin))); };
+  /** One form for everything new: from scratch, or to change what the plan suggests. */
+  function createModal(rec) {
+    const r = S.plan; const model = r._model; const set = r.settings; const t = r.total; const T1 = set.targetAcos / 100; const suggestion = rec && !rec.custom;
+    const camps = model.campaigns.filter((c) => c.state === 'enabled').sort((a, b) => a.name.localeCompare(b.name)); const skus = skuList();
+    const bidFor = (m) => round2(Math.min(set.maxBid, Math.max(set.minBid, 0.02, Math.min(m.cpc || t.cpc || 1, m.orders && m.clicks ? m.sales / m.clicks * T1 : t.sales && t.clicks ? t.sales / t.clicks * T1 : Infinity)))); const bid0 = bidFor({});
+    const group = () => ({ adGroupId: '', name: '', bid: bid0, products: [], items: [], negatives: [] });
+    const d = rec ? JSON.parse(JSON.stringify(rec.spec)) : { id: 'c' + Date.now().toString(36), name: '', campaignId: '', targeting: 'manual', budget: set.harvestBudget, strategy: 'down', portfolioId: '', groups: [group()], pause: [] };
+    if (rec && rec.unit === '$') d.budget = +rec.proposed;
+    d.groups.forEach((g) => { const l = (g.items || []).map((x) => +x.bid).filter((x) => x > 0); if (!+g.bid && l.length) g.bid = round2(l.reduce((a, x) => a + x, 0) / l.length); });
+    const portfolios = [...new Map(model.campaigns.filter((c) => c.row && c.row.portfolioId).map((c) => [c.row.portfolioId, c.portfolio || c.row.portfolioId])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+    const auto = () => /auto/i.test(d.targeting); const camp = () => model.campaigns.find((c) => c.id === d.campaignId); const opt = (v, l, cur) => `<option value="${esc(v)}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(l)}</option>`;
+    // searches that sold and are not an Exact keyword yet
+    const exact = new Set(model.targets.filter((x) => x.kind === 'keyword' && x.state === 'enabled' && /exact/i.test(x.matchType)).map((x) => x.keywordText.toLowerCase())); const ideas = [];
+    r.terms.filter((x) => x.m.orders > 0 && x.m.acos <= T1 * 1.5 && !exact.has(x.term)).sort((a, b) => b.m.sales - a.m.sales).forEach((x) => { if (ideas.length < 60 && !ideas.some((y) => y.term === x.term)) ideas.push(x); });
+    const m = modal(rec ? (d.campaignId ? 'Edit new ads' : 'Edit new campaign') : 'Create campaign or ads', '<div id="crForm"></div><div id="crErr"></div>', `${rec && rec.custom ? '<button class="btn ghost" id="crDel">Delete</button>' : suggestion && rec.edited ? '<button class="btn ghost" id="crBack">Back to the suggestion</button>' : ''}<span class="spacer"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="crGo">${rec ? 'Save' : 'Add to plan'}</button>`, false, true);
+    const form = $('#crForm', m);
+    const groupHtml = (g, i) => {
+      const c = camp(); const ag = g.adGroupId && model.adGroups.get(g.adGroupId); const shown = ideas.filter((x) => !g.items.some((y) => y.text.toLowerCase() === x.term)).slice(0, 8);
+      return `<div class="cr-group"><div class="cr-h"><b>Ad group${d.groups.length > 1 ? ` ${i + 1}` : ''}</b><span class="spacer"></span>${d.groups.length > 1 ? `<button class="linkish" data-gdel="${i}">Remove</button>` : ''}</div>
+        <div class="form-grid cr-grid">${c && !suggestion ? `<div class="field"><label>Ad group</label><select class="select" data-g="${i}" data-f="adGroupId">${opt('', '+ New ad group', g.adGroupId)}${c.adGroups.filter((x) => x.state === 'enabled').map((x) => opt(x.id, x.name, g.adGroupId)).join('')}</select></div>` : ''}
+          ${g.adGroupId ? (suggestion ? `<div class="field"><label>Ad group</label><div>${esc(g.name)}</div></div>` : '') : `<div class="field"><label>Ad group name</label><input class="input" data-g="${i}" data-f="name" maxlength="255" value="${esc(g.name)}"></div><div class="field"><label>${auto() ? 'Bid' : 'Default bid'}</label><input class="input" type="number" step="0.01" min="0.02" data-g="${i}" data-f="bid" value="${+g.bid || ''}"></div>`}</div>
+        <div class="field"><label>Products</label><div class="chips">${g.products.map((p, j) => `<span class="mini-chip">${esc(p.sku || p.asin)}<button data-pdel="${i}|${j}" aria-label="Remove">✕</button></span>`).join('')}</div>
+          <div class="cr-add"><input class="input" list="crSkus" data-padd="${i}" placeholder="${ag ? 'Add a SKU to this ad group (optional)' : 'Pick or type a SKU'}"><button class="btn sm" data-pgo="${i}">Add</button></div></div>
+        ${auto() ? '' : `<div class="field"><label>Keywords or ASINs</label>
+          ${g.items.length ? `<table class="t cr-items"><tbody>${g.items.map((x, j) => `<tr><td><b>${esc(itemText(x))}</b></td><td>${E.isTarget(x) ? '<span class="small muted">product target</span>' : `<select class="select" data-i="${i}|${j}" data-f="match">${['exact', 'phrase', 'broad'].map((k) => opt(k, k[0].toUpperCase() + k.slice(1), String(x.match || 'exact').toLowerCase())).join('')}</select>`}</td><td><input class="input" type="number" step="0.01" min="0.02" data-i="${i}|${j}" data-f="bid" value="${+x.bid || ''}" aria-label="Bid"></td><td><button class="linkish" data-idel="${i}|${j}" aria-label="Remove">✕</button></td></tr>`).join('')}</tbody></table>` : ''}
+          <div class="cr-add"><textarea class="input" rows="2" data-kadd="${i}" placeholder="One per line"></textarea><select class="select" data-kmatch="${i}" aria-label="Match type">${['exact', 'phrase', 'broad'].map((k) => opt(k, k[0].toUpperCase() + k.slice(1), 'exact')).join('')}</select><input class="input" type="number" step="0.01" min="0.02" data-kbid="${i}" value="${+g.bid || bid0}" aria-label="Bid"><button class="btn sm" data-kgo="${i}">Add</button></div>
+          ${shown.length ? `<div class="small muted" style="margin:10px 0 6px">Searches that sold and are not an Exact keyword yet:</div><div class="chips">${shown.map((x) => `<button class="chip-btn" data-idea="${i}|${esc(x.term)}" title="${int(x.m.orders)} orders, ${pct(x.m.acos, 0)} ACOS">+ ${esc(x.term)}</button>`).join('')}</div>` : ''}</div>`}
+        <details class="cr-neg" ${g.negatives.length ? 'open' : ''}><summary>Negative keywords (optional)</summary><textarea class="input" rows="2" data-g="${i}" data-f="negatives" placeholder="Negative exact, one per line">${esc(g.negatives.join('\n'))}</textarea></details></div>`;
+    };
+    const draw = () => {
+      form.innerHTML = `<datalist id="crSkus">${skus.map((x) => `<option value="${esc(x.sku || x.asin)}">${esc(x.sku ? x.asin : '')}</option>`).join('')}</datalist>
+        ${suggestion && rec.reason ? `<p class="small muted" style="margin:0 0 14px">${esc(rec.reason)}</p>` : ''}
+        ${suggestion ? (d.campaignId ? `<p style="margin:0 0 14px"><b>${esc(d.name)}</b> <span class="muted">existing campaign</span></p>` : '') : `<div class="field"><label>Campaign</label><select class="select" id="crCamp">${opt('', '+ New campaign', d.campaignId)}${camps.map((c) => opt(c.id, `${c.name} (${/auto/i.test(c.targetingType) ? 'Auto' : 'Manual'})`, d.campaignId)).join('')}</select><small>Sponsored Products. A new Sponsored Brands campaign needs a logo, headline and landing page: create it in Amazon Ads.</small></div>`}
+        ${d.campaignId ? '' : `<div class="form-grid cr-grid"><div class="field cr-wide"><label>Campaign name</label><input class="input" data-c="name" maxlength="128" value="${esc(d.name)}"></div>
+          <div class="field"><label>Targeting</label><select class="select" data-c="targeting">${opt('manual', 'Manual (keywords or ASINs)', d.targeting)}${opt('auto', 'Auto (Amazon finds searches)', d.targeting)}</select></div>
+          <div class="field"><label>Daily budget</label><input class="input" type="number" min="1" step="1" data-c="budget" value="${+d.budget || ''}"></div>
+          <div class="field"><label>Bid strategy</label><select class="select" data-c="strategy">${Object.entries(STRATEGIES).map(([k, l]) => opt(k, l, d.strategy)).join('')}</select></div>
+          ${portfolios.length ? `<div class="field"><label>Portfolio</label><select class="select" data-c="portfolioId">${opt('', 'None', d.portfolioId)}${portfolios.map(([k, l]) => opt(k, l, d.portfolioId)).join('')}</select></div>` : ''}</div>`}
+        ${d.groups.map(groupHtml).join('')}<button class="btn sm" id="crMore">+ Another ad group</button>
+        ${d.pause && d.pause.length ? `<div class="field" style="margin-top:16px"><label>Pause at the same time in "${esc(rec.campaignName)}"</label>${d.pause.map((x, j) => `<label class="cr-check"><input type="checkbox" class="cb" data-pause="${j}" ${x.off ? '' : 'checked'}> ${esc(x.text)}</label>`).join('')}</div>` : ''}`;
+    };
+    const addProduct = (i) => { const el = $(`[data-padd="${i}"]`, form); const v = el.value.trim(); if (!v) return true; const p = skus.find((x) => (x.sku || '').toLowerCase() === v.toLowerCase()) || skus.find((x) => (x.asin || '').toLowerCase() === v.toLowerCase()) || (E.isAsin(v.toLowerCase()) && skus.some((x) => x.sku) ? null : { sku: v, asin: '' }); if (!p) { toast('This ASIN is not in the bulk file. Type its SKU instead.', true); return false; } if (!d.groups[i].products.some((x) => (x.sku || x.asin) === (p.sku || p.asin))) d.groups[i].products.push({ sku: p.sku, asin: p.asin }); el.value = ''; return true; };
+    const addItems = (i) => { const el = $(`[data-kadd="${i}"]`, form); if (!el) return; const match = $(`[data-kmatch="${i}"]`, form).value; const bid = +$(`[data-kbid="${i}"]`, form).value; el.value.split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean).forEach((text) => addItem(i, text, match, bid)); el.value = ''; };
+    const addItem = (i, text, match, bid) => { const g = d.groups[i]; const x = E.isAsin(text.toLowerCase()) ? { text: text.toUpperCase(), expression: `asin="${text.toUpperCase()}"`, bid } : { text: E.kwText(text) || text, match, bid }; if (!g.items.some((y) => y.text.toLowerCase() === x.text.toLowerCase() && y.match === x.match)) g.items.push(x); };
+    form.addEventListener('input', (e) => { const el = e.target; const f = el.dataset.f; const num = el.type === 'number'; const v = num ? parseFloat(el.value) || 0 : el.value; if (el.dataset.c) d[el.dataset.c] = v; else if (el.dataset.i) { const [i, j] = el.dataset.i.split('|'); d.groups[i].items[j][f] = v; } else if (el.dataset.g && f !== 'adGroupId') d.groups[el.dataset.g][f] = f === 'negatives' ? v.split(/\n/).map((x) => x.trim()).filter(Boolean) : v; });
+    form.addEventListener('change', (e) => {
+      const el = e.target; $('#crErr', m).innerHTML = '';
+      if (el.id === 'crCamp') { d.campaignId = el.value; const c = camp(); if (c) { d.targeting = /auto/i.test(c.targetingType) ? 'auto' : 'manual'; } d.groups.forEach((g) => { g.adGroupId = ''; }); draw(); } else if (el.dataset.c === 'targeting') draw();
+      else if (el.dataset.f === 'adGroupId') { const g = d.groups[el.dataset.g]; g.adGroupId = el.value; g.name = el.value ? model.adGroups.get(el.value).name : ''; draw(); } else if (el.dataset.pause) d.pause[el.dataset.pause].off = !el.checked;
+    });
+    form.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.dataset.padd !== undefined) { e.preventDefault(); if (addProduct(+e.target.dataset.padd)) draw(); } });
+    form.addEventListener('click', (e) => {
+      const b = e.target.closest('button'); if (!b) return; const x = b.dataset;
+      if (b.id === 'crMore') d.groups.push(group()); else if (x.gdel) d.groups.splice(+x.gdel, 1); else if (x.pdel) { const [i, j] = x.pdel.split('|'); d.groups[i].products.splice(+j, 1); } else if (x.pgo) { if (!addProduct(+x.pgo)) return; } else if (x.kgo) addItems(+x.kgo); else if (x.idel) { const [i, j] = x.idel.split('|'); d.groups[i].items.splice(+j, 1); }
+      else if (x.idea) { const i = +x.idea.split('|')[0]; const term = x.idea.slice(x.idea.indexOf('|') + 1); addItem(i, term, 'exact', bidFor(ideas.find((y) => y.term === term).m)); } else return; // what is still in the text boxes stays there
+      const keep = [...form.querySelectorAll('[data-kadd],[data-padd]')].map((el) => [el.dataset.kadd !== undefined ? `[data-kadd="${el.dataset.kadd}"]` : `[data-padd="${el.dataset.padd}"]`, el.value]); draw(); if (!x.gdel) keep.forEach(([q, v]) => { const el = $(q, form); if (el) el.value = v; });
+    });
+    const store = async (fields, msg) => {
+      Object.assign(S.period, fields); $$('button', m).forEach((b) => { b.disabled = true; });
+      try { await api('PATCH', `/api/clients/${S.client.id}/periods/${S.period.id}`, fields); m.remove(); await analyzeCurrent(); render(); toast(msg); } catch (e) { $$('button', m).forEach((b) => { b.disabled = false; }); toast('Could not save: ' + e.message, true); }
+    };
+    $('#crGo', m).addEventListener('click', async () => {
+      for (let i = 0; i < d.groups.length; i++) { if (!addProduct(i)) return; addItems(i); } draw();
+      const spec = JSON.parse(JSON.stringify(d)); const c = camp(); if (c) spec.name = c.name; else spec.name = String(spec.name).trim();
+      spec.groups.forEach((g) => { g.name = String(g.name || '').trim() || (g.adGroupId ? '' : g.products.length === 1 ? g.products[0].sku || g.products[0].asin : 'Ad group 1'); if (auto()) g.items = []; });
+      // what was taken out of the new campaign keeps running where it was
+      const has = (x) => spec.groups.some((g) => (x.kind === 'ad' ? g.products.some((p) => (p.sku || p.asin) === x.text) : g.items.some((y) => itemText(y).toLowerCase() === itemText(x).toLowerCase() || y.text === x.text))); spec.pause = (spec.pause || []).filter((x) => !x.off && has(x));
+      const errs = E.checkSpec(spec, model, r.recs.filter((x) => x.spec && x !== rec && !x.spec.campaignId && !x.done).map((x) => x.spec.name));
+      if (errs.length) { $('#crErr', m).innerHTML = `<div class="notice" style="margin:16px 0 0">${icon('alert')}<span>${errs.map(esc).join('<br>')}</span></div>`; $('#crErr', m).scrollIntoView({ block: 'nearest' }); return; }
+      await flushDecisions();
+      if (suggestion) store({ decisions: Object.assign({}, S.period.decisions, { [rec.key]: { s: true, spec } }) }, 'Suggestion changed');
+      else { const l = (S.period.custom || []).filter((x) => x.id !== spec.id); store({ custom: l.concat([spec]) }, rec ? 'Saved' : 'Added to the plan. Download the bulk file to create it in Amazon.'); }
+    });
+    const del = $('#crDel', m); if (del) del.addEventListener('click', async () => { await flushDecisions(); store({ custom: (S.period.custom || []).filter((x) => x.id !== d.id) }, 'Removed from the plan'); });
+    const back = $('#crBack', m); if (back) back.addEventListener('click', async () => { await flushDecisions(); const dec = Object.assign({}, S.period.decisions); delete dec[rec.key]; store({ decisions: dec }, 'Back to the suggestion'); });
+    draw(); const first = $('[data-c="name"]', form); if (first && !rec) setTimeout(() => first.focus(), 30);
+  }
 
   // ------------------------------------------------------------ CAMPAIGNS
   function vCampaigns() {
-    const r = S.result; S.ui.openCamp = S.ui.openCamp || null;
+    const r = S.result; S.ui.openCamp = S.ui.openCamp || null; const type = adType(); const v = adView(); const sbOnly = type === 'sb'; const onT = S.ui.campTab === 'targets';
+    const list = onT ? targetRows(type) : v.campaigns; const id = (c) => (c.sb ? 'sb:' + c.name : c.id);
+    const recsOf = new Map(); r.recs.forEach((x) => { const k = x.sb ? 'sb:' + x.campaignName : x.campaignId; recsOf.set(k, (recsOf.get(k) || 0) + 1); }); const nRec = (c) => recsOf.get(id(c)) || 0;
+    const bar = `<div class="toolbar"><div class="seg">${[['camps', 'Campaigns'], ['targets', 'Keywords & targets']].map(([k, l]) => `<button class="${onT === (k === 'targets') ? 'on' : ''}" data-ctab="${k}">${l}</button>`).join('')}</div>${adSeg(!!r.sb, type)}</div>`;
+    if (onT) return bar + targetTable(list, sbOnly) + sbHint();
+    const ctr = (c) => (c.sb ? c.m.ctr : c.mBulk.ctr);
     const cols = [
       { k: 'name', label: 'Campaign', sv: (c) => c.name },
       { k: 'budget', label: 'Budget', n: true, sv: (c) => c.budget }, { k: 'util', label: 'Budget use', sv: (c) => c.util },
       { k: 'spend', label: 'Spend', n: true, sv: (c) => c.m.spend }, { k: 'sales', label: 'Sales', n: true, sv: (c) => c.m.sales },
       { k: 'acos', label: 'ACOS', n: true, sv: (c) => (c.m.sales ? c.m.acos : 1e9) }, { k: 'roas', label: 'ROAS', n: true, sv: (c) => c.m.roas },
-      { k: 'orders', label: 'Orders', n: true, sv: (c) => c.m.orders }, { k: 'ctr', label: 'CTR', n: true, sv: (c) => c.mBulk.ctr },
-      { k: 'cvr', label: 'CVR', n: true, sv: (c) => c.m.cvr }, { k: 'cpc', label: 'CPC', n: true, sv: (c) => c.m.cpc }, { k: 'recs', label: 'Actions', n: true, sv: (c) => c.recCount },
+      { k: 'orders', label: 'Orders', n: true, sv: (c) => c.m.orders },
+      ...(sbOnly ? [{ k: 'ntb', label: 'New-to-brand', n: true, sv: (c) => c.ntbPct }, { k: 'tos', label: 'Top of search', n: true, sv: (c) => c.tosIS }] : [{ k: 'ctr', label: 'CTR', n: true, sv: ctr }, { k: 'cvr', label: 'CVR', n: true, sv: (c) => c.m.cvr }]),
+      { k: 'cpc', label: 'CPC', n: true, sv: (c) => c.m.cpc }, { k: 'recs', label: 'Actions', n: true, sv: nRec },
     ];
-    const rowHtml = (c) => `<tr style="cursor:pointer" data-camp="${c.id}">
-      <td class="name"><span class="trunc" style="max-width:250px" title="${esc(c.name)}">${S.ui.openCamp === c.id ? '▾' : '▸'} ${esc(c.name)}</span><small>${c.state !== 'enabled' ? `<span class="tag neutral">${esc(c.state)}</span> ` : ''}${esc(c.targetingType)} · ${esc(c.strategy)}${c.portfolio ? ' · ' + esc(c.portfolio) : ''}</small></td>
-      <td class="n">${money(c.budget, 0)}</td>
-      <td><div class="util"><div class="meter"><span style="width:${Math.min(100, c.util * 100)}%;background:${c.util >= r.settings.budgetCapUtil / 100 ? 'var(--serious)' : 'var(--series-1)'}"></span></div><small class="num">${pct(c.util, 0)}</small></div>${c.cappedDays ? `<div class="small muted">${c.cappedDays}/${r.period.coveredDays} days capped</div>` : ''}</td>
+    const rowHtml = (c) => { const open = S.ui.openCamp === id(c); return `<tr style="cursor:pointer" data-camp="${esc(id(c))}">
+      <td class="name"><span class="trunc" style="max-width:250px" title="${esc(c.name)}">${open ? '▾' : '▸'} ${esc(c.name)}</span><small>${c.sb && !sbOnly ? sbTag + ' ' : ''}${c.state && c.state !== 'enabled' ? `<span class="tag neutral">${esc(c.state)}</span> ` : ''}${c.sb ? `${c.adGroups.length} ad group${c.adGroups.length === 1 ? '' : 's'}` : `${esc(c.targetingType)} · ${esc(c.strategy)}${c.portfolio ? ' · ' + esc(c.portfolio) : ''}`}</small></td>
+      <td class="n">${c.budget ? money(c.budget, 0) : '—'}</td>
+      <td>${c.budget ? `<div class="util"><div class="meter"><span style="width:${Math.min(100, c.util * 100)}%;background:${c.util >= r.settings.budgetCapUtil / 100 ? 'var(--serious)' : 'var(--series-1)'}"></span></div><small class="num">${pct(c.util, 0)}</small></div>${c.cappedDays ? `<div class="small muted">${c.cappedDays}/${r.period.coveredDays} days capped</div>` : ''}` : '<span class="muted">—</span>'}</td>
       <td class="n">${money(c.m.spend)}</td><td class="n">${money(c.m.sales)}</td><td class="n">${acosHtml(c.m)}${Math.abs(c.target * 100 - r.settings.targetAcos) > 0.05 ? `<div class="small muted">target ${+(c.target * 100).toFixed(1)}%</div>` : ''}</td><td class="n">${c.m.roas.toFixed(2)}</td>
-      <td class="n">${int(c.m.orders)}</td><td class="n">${pct(c.mBulk.ctr, 2)}</td><td class="n">${pct(c.m.cvr)}</td><td class="n">${money(c.m.cpc)}</td>
-      <td class="n">${c.recCount ? `<span class="tag brand">${c.recCount}</span>` : '<span class="muted">—</span>'}</td></tr>
-      ${S.ui.openCamp === c.id ? `<tr class="expand"><td colspan="12">${campDetail(c)}</td></tr>` : ''}`;
-    const m = r.total;
-    const foot = `<td>Total · ${r.campaigns.length} campaigns</td><td class="n">${money(r.campaigns.reduce((s, c) => s + (c.state === 'enabled' ? c.budget : 0), 0), 0)}</td><td></td><td class="n">${money(m.spend)}</td><td class="n">${money(m.sales)}</td><td class="n">${acosHtml(m)}</td><td class="n">${m.roas.toFixed(2)}</td><td class="n">${int(m.orders)}</td><td class="n">${pct(r.totalBulk.ctr, 2)}</td><td class="n">${pct(m.cvr)}</td><td class="n">${money(m.cpc)}</td><td class="n">${r.recs.filter((x) => !x.sb).length}</td>`;
-    return `<div class="card"><div class="card-h"><h3>Sponsored Products campaigns</h3><span class="sub">${r.window.mode === 'window' ? `Spend, sales and orders: search-term data for ${winWords(r.window)}. CTR: bulk file. ` : ''}Click a campaign to see its targets and placements</span></div><div class="card-b" style="padding:12px 0 0">${table('camps', cols, r.campaigns, { rowHtml, foot, sortKey: 'spend' })}</div></div>
-      ${r.other.length ? `<div class="card mt"><div class="card-h"><h3>Other ad types in this bulk file</h3><span class="sub">bulk file totals</span></div><div class="card-b">${table('other', [{ k: 't', label: 'Ad type', v: (o) => o.type }, { k: 'c', label: 'Campaigns', n: true, v: (o) => o.campaigns }, { k: 'e', label: 'Enabled', n: true, v: (o) => o.enabled }, { k: 'i', label: 'Impressions', n: true, f: (o) => int(o.m.impressions) }, { k: 's', label: 'Spend', n: true, f: (o) => money(o.m.spend) }, { k: 'sa', label: 'Sales', n: true, f: (o) => money(o.m.sales) }], r.other)}<p class="small muted">Sponsored Products and Sponsored Brands (from the SB report) are optimised. Other ad types are shown for reference.</p></div></div>` : ''}`;
+      <td class="n">${int(c.m.orders)}</td>${sbOnly ? `<td class="n">${c.ntbPct ? pct(c.ntbPct, 0) : '—'}</td><td class="n">${c.tosIS ? pct(c.tosIS) : '—'}</td>` : `<td class="n">${pct(ctr(c), 2)}</td><td class="n">${pct(c.m.cvr)}</td>`}<td class="n">${money(c.m.cpc)}</td>
+      <td class="n">${nRec(c) ? `<span class="tag brand">${nRec(c)}</span>` : '<span class="muted">—</span>'}</td></tr>
+      ${open ? `<tr class="expand"><td colspan="12">${c.sb ? sbCampDetail(c) : campDetail(c)}</td></tr>` : ''}`; };
+    const m = v.m; const b = r.sb;
+    const foot = `<td>Total · ${list.length} campaigns</td><td class="n">${money(list.reduce((s, c) => s + (c.state === 'enabled' ? c.budget : 0), 0), 0)}</td><td></td><td class="n">${money(m.spend)}</td><td class="n">${money(m.sales)}</td><td class="n">${acosHtml(m)}</td><td class="n">${m.roas.toFixed(2)}</td><td class="n">${int(m.orders)}</td>${sbOnly ? `<td class="n">${b.ntbPct ? pct(b.ntbPct, 0) : '—'}</td><td class="n">${b.tosIS ? pct(b.tosIS) : '—'}</td>` : `<td class="n">${v.type === 'all' ? '—' : pct(r.totalBulk.ctr, 2)}</td><td class="n">${pct(m.cvr)}</td>`}<td class="n">${money(m.cpc)}</td><td class="n">${list.reduce((s, c) => s + nRec(c), 0)}</td>`;
+    const other = r.other.filter((o) => !(r.sb && /brands/i.test(o.type)));
+    return `${bar}<div class="card"><div class="card-h"><h3>Campaigns</h3><span class="sub">${r.window.mode === 'window' && !sbOnly ? `Spend, sales and orders: ${winWords(r.window)}. CTR: bulk file. ` : ''}Click a campaign to see its keywords${sbOnly ? '' : ', targets and placements'}</span></div><div class="card-b" style="padding:12px 0 0">${table('camps', cols, list, { rowHtml, foot, sortKey: 'spend' })}</div></div>
+      ${other.length ? `<div class="card mt"><div class="card-h"><h3>Other ad types in this bulk file</h3><span class="sub">bulk file totals, shown for reference</span></div><div class="card-b">${table('other', [{ k: 't', label: 'Ad type', v: (o) => o.type }, { k: 'c', label: 'Campaigns', n: true, v: (o) => o.campaigns }, { k: 'e', label: 'Enabled', n: true, v: (o) => o.enabled }, { k: 'i', label: 'Impressions', n: true, f: (o) => int(o.m.impressions) }, { k: 's', label: 'Spend', n: true, f: (o) => money(o.m.spend) }, { k: 'sa', label: 'Sales', n: true, f: (o) => money(o.m.sales) }], other)}</div></div>` : ''}${sbHint()}`;
+  }
+  /** Every keyword and target, Sponsored Products and Sponsored Brands in one list. */
+  function targetRows(type) {
+    const r = S.result; const plan = planByTarget();
+    const sp = type === 'sb' ? [] : r._model.targets.filter((t) => t.state !== 'archived').map((t) => ({ name: t.text, match: t.kind === 'keyword' ? t.matchType : 'target', camp: t.campaignName, state: t.state, bid: t.effBid, m: t.m, plan: plan.get('#' + (t.keywordId || t.targetId)) }));
+    return type === 'sp' || !r.sb ? sp : sp.concat(r.sb.keywords.map((k) => ({ sb: true, name: k.keyword, match: k.matchType, camp: k.campaignName, state: k.state, bid: k.bid, m: k.m, ntb: k.ntbPct, tos: k.tosIS, plan: plan.get(sbKey(k)) })));
+  }
+  function targetTable(list, sbOnly) {
+    const cols = [
+      { k: 'kw', label: 'Keyword / target', sv: (k) => k.name, f: (k) => `<b>${esc(k.name)}</b> <span class="small muted">${esc(String(k.match || '').toLowerCase())}</span>${k.state && k.state !== 'enabled' ? ` <span class="tag neutral">${esc(k.state)}</span>` : ''}<small class="trunc muted" style="max-width:300px" title="${esc(k.camp)}">${k.sb && !sbOnly ? sbTag + ' ' : ''}${esc(k.camp)}</small>` },
+      { k: 'b', label: 'Bid', n: true, sv: (k) => k.bid || 0, f: (k) => (k.bid ? money(k.bid) : '—') },
+      { k: 'i', label: 'Impr.', n: true, sv: (k) => k.m.impressions, f: (k) => int(k.m.impressions) }, { k: 'c', label: 'Clicks', n: true, sv: (k) => k.m.clicks, f: (k) => int(k.m.clicks) },
+      { k: 's', label: 'Spend', n: true, sv: (k) => k.m.spend, f: (k) => money(k.m.spend) }, { k: 'sa', label: 'Sales', n: true, sv: (k) => k.m.sales, f: (k) => money(k.m.sales) },
+      { k: 'o', label: 'Orders', n: true, sv: (k) => k.m.orders, f: (k) => int(k.m.orders) }, { k: 'a', label: 'ACOS', n: true, sv: (k) => (k.m.sales ? k.m.acos : 1e9), f: (k) => acosHtml(k.m) },
+      ...(sbOnly ? [{ k: 'ntb', label: 'New-to-brand', n: true, sv: (k) => k.ntb, f: (k) => (k.ntb ? pct(k.ntb, 0) : '—') }, { k: 'tos', label: 'Top of search', n: true, sv: (k) => k.tos, f: (k) => (k.tos ? pct(k.tos, 0) : '—') }] : []),
+      { k: 'cpc', label: 'CPC', n: true, sv: (k) => k.m.cpc, f: (k) => money(k.m.cpc) }, { k: 'x', label: 'Suggested', f: (k) => planCell(k.plan) },
+    ];
+    return `<div class="card"><div class="card-h"><h3>Keywords & targets</h3><span class="sub">${int(list.length)} in all campaigns</span></div><div class="card-b" style="padding:12px 0 0">${table('targets', cols, list, { pageSize: 50, sortKey: 's' })}</div></div>`;
+  }
+  function sbCampDetail(c) {
+    const plan = planByTarget(); const ks = S.result.sb.keywords.filter((k) => k.campaignName === c.name);
+    return `<div class="small" style="font-weight:700;margin-bottom:8px">Keywords & targets</div><table class="t"><thead><tr><th>Keyword</th><th class="n">Bid</th><th class="n">Clicks</th><th class="n">Spend</th><th class="n">Sales</th><th class="n">ACOS</th><th class="n">New-to-brand</th><th class="n">Top of search</th><th>Suggested</th></tr></thead><tbody>${ks.map((k) => `<tr><td><b>${esc(k.keyword)}</b><div class="small muted">${esc(k.matchType.toLowerCase())}${k.state ? ' · ' + esc(k.state) : ''}</div></td><td class="n">${k.bid ? money(k.bid) : '—'}</td><td class="n">${int(k.m.clicks)}</td><td class="n">${money(k.m.spend)}</td><td class="n">${money(k.m.sales)}</td><td class="n">${acosHtml(k.m)}</td><td class="n">${k.ntbPct ? pct(k.ntbPct, 0) : '—'}</td><td class="n">${k.tosIS ? pct(k.tosIS, 0) : '—'}</td><td>${planCell(plan.get(sbKey(k)))}</td></tr>`).join('') || '<tr><td colspan="9" class="muted">No keywords in the reports for these dates.</td></tr>'}</tbody></table>`;
   }
   function campDetail(c) {
     const model = S.result._model; const targets = model.targets.filter((t) => t.campaignId === c.id);
-    const recByKey = new Map(S.result.recs.filter((x) => x.category === 'bid').map((x) => [x.entityRef, x]));
-    return `<div class="grid" style="gap:18px"><div><div class="small" style="font-weight:700;margin-bottom:8px">Targets & keywords</div><table class="t"><thead><tr><th>Target</th><th class="n">Bid</th><th class="n">Clicks</th><th class="n">Spend</th><th class="n">Sales</th><th class="n">ACOS</th><th>Suggested</th></tr></thead><tbody>${targets.map((t) => { const rec = recByKey.get(t); return `<tr><td><b>${esc(t.text)}</b><div class="small muted">${t.kind === 'keyword' ? esc(t.matchType) : 'auto'} · ${esc(t.state)}</div></td><td class="n">${money(t.effBid)}</td><td class="n">${int(t.m.clicks)}</td><td class="n">${money(t.m.spend)}</td><td class="n">${money(t.m.sales)}</td><td class="n">${acosHtml(t.m)}</td><td>${rec ? (rec.unit === '$' ? `<b>${money(rec.proposed)}</b>` : `<b>${esc(rec.proposed)}</b>`) : '<span class="muted">keep</span>'}</td></tr>`; }).join('') || '<tr><td colspan="7" class="muted">No targets</td></tr>'}</tbody></table></div>
+    const plan = planByTarget();
+    return `<div class="grid" style="gap:18px"><div><div class="small" style="font-weight:700;margin-bottom:8px">Targets & keywords</div><table class="t"><thead><tr><th>Target</th><th class="n">Bid</th><th class="n">Clicks</th><th class="n">Spend</th><th class="n">Sales</th><th class="n">ACOS</th><th>Suggested</th></tr></thead><tbody>${targets.map((t) => `<tr><td><b>${esc(t.text)}</b><div class="small muted">${t.kind === 'keyword' ? esc(t.matchType) : 'auto'} · ${esc(t.state)}</div></td><td class="n">${money(t.effBid)}</td><td class="n">${int(t.m.clicks)}</td><td class="n">${money(t.m.spend)}</td><td class="n">${money(t.m.sales)}</td><td class="n">${acosHtml(t.m)}</td><td>${planCell(plan.get('#' + (t.keywordId || t.targetId)))}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">No targets</td></tr>'}</tbody></table></div>
       <div><div class="small" style="font-weight:700;margin-bottom:8px">Placements</div><table class="t"><thead><tr><th>Placement</th><th class="n">Adj.</th><th class="n">Clicks</th><th class="n">Spend</th><th class="n">Sales</th><th class="n">ACOS</th></tr></thead><tbody>${c.placements.map((p) => `<tr><td>${esc(p.placement)}</td><td class="n">+${p.percentage}%</td><td class="n">${int(p.m.clicks)}</td><td class="n">${money(p.m.spend)}</td><td class="n">${money(p.m.sales)}</td><td class="n">${acosHtml(p.m)}</td></tr>`).join('')}</tbody></table>
       <div class="small muted" style="margin-top:10px">SKUs: ${c.skus.map(esc).join(', ') || '—'} · ${c.negatives} negatives</div></div></div>`;
   }
-  function pCampaigns() { $$('[data-camp]').forEach((tr) => tr.addEventListener('click', () => { S.ui.openCamp = S.ui.openCamp === tr.dataset.camp ? null : tr.dataset.camp; rerenderView(); })); }
+  function pCampaigns() { $$('[data-ctab]').forEach((b) => b.addEventListener('click', () => { S.ui.campTab = b.dataset.ctab; rerenderView(); })); $$('[data-camp]').forEach((tr) => tr.addEventListener('click', () => { S.ui.openCamp = S.ui.openCamp === tr.dataset.camp ? null : tr.dataset.camp; rerenderView(); })); }
 
   // ------------------------------------------------------------ SEARCH TERMS
   const TERM_TAGS = { Winner: 'good', 'Profitable-ish': 'info', Unprofitable: 'serious', Wasted: 'crit', Watch: 'warn', Learning: 'neutral' };
   function termsFiltered() {
     const u = S.ui; const q = u.termQ.toLowerCase();
-    return S.result.terms.filter((t) => {
+    return adView().terms.filter((t) => {
       if (u.termCamp && t.campaignName !== u.termCamp) return false;
       if (q && !t.term.includes(q)) return false;
       switch (u.termTab) {
@@ -1019,11 +1200,11 @@
     });
   }
   function vTerms() {
-    const r = S.result; const list = termsFiltered();
-    const recMap = new Map(); r.recs.forEach((x) => { if (['harvest', 'negative'].includes(x.category)) recMap.set(`${x.campaignName}|${x.target}|${x.category}`, x); });
-    const tabs = [['all', 'All', r.terms.length], ['winners', 'Converting', r.terms.filter((t) => t.m.orders).length], ['wasted', 'Clicks, no orders', r.terms.filter((t) => !t.m.orders && t.m.clicks).length], ['watch', 'Watch list', r.terms.filter((t) => t.tag === 'Watch' || t.tag === 'Wasted').length], ['asin', 'ASINs', r.terms.filter((t) => t.isAsin).length]];
+    const r = S.result; const v = adView(); const list = termsFiltered();
+    const recMap = new Map(); r.recs.forEach((x) => { const k = CATS[x.category].of || x.category; if (['harvest', 'negative'].includes(k)) recMap.set(`${x.campaignName}|${x.target}|${k}`, x); });
+    const tabs = [['all', 'All', v.terms.length], ['winners', 'Converting', v.terms.filter((t) => t.m.orders).length], ['wasted', 'Clicks, no orders', v.terms.filter((t) => !t.m.orders && t.m.clicks).length], ['watch', 'Watch list', v.terms.filter((t) => t.tag === 'Watch' || t.tag === 'Wasted').length], ['asin', 'ASINs', v.terms.filter((t) => t.isAsin).length]];
     const cols = [
-      { k: 'term', label: 'Search term', sv: (t) => t.term, f: (t) => `<b>${esc(t.term)}</b>${t.isAsin ? ' <span class="tag info">ASIN</span>' : ''}` },
+      { k: 'term', label: 'Search term', sv: (t) => t.term, f: (t) => `<b>${esc(t.term)}</b>${t.sb && v.type === 'all' ? ' ' + sbTag : ''}${t.isAsin ? ' <span class="tag info">ASIN</span>' : ''}` },
       { k: 'camp', label: 'Campaign', sv: (t) => t.campaignName, f: (t) => `<span class="trunc" style="max-width:220px" title="${esc(t.campaignName)}">${esc(t.campaignName)}</span><small class="muted">${esc(t.targetings.join(', '))}</small>` },
       { k: 'imp', label: 'Impr.', n: true, sv: (t) => t.m.impressions, f: (t) => int(t.m.impressions) },
       { k: 'clk', label: 'Clicks', n: true, sv: (t) => t.m.clicks, f: (t) => int(t.m.clicks) },
@@ -1034,15 +1215,15 @@
       { k: 'acos', label: 'ACOS', n: true, sv: (t) => (t.m.sales ? t.m.acos : 1e9), f: (t) => acosHtml(t.m) },
       { k: 'cvr', label: 'CVR', n: true, sv: (t) => t.m.cvr, f: (t) => pct(t.m.cvr, 0) },
       { k: 'tag', label: 'Status', sv: (t) => t.tag, f: (t) => `<span class="tag ${TERM_TAGS[t.tag]}">${t.tag}</span>` },
-      { k: 'act', label: 'Planned action', f: (t) => { const h = recMap.get(`${t.campaignName}|${t.term}|harvest`); const n = recMap.get(`${t.campaignName}|${t.term}|negative`); return [h ? `<span class="tag good">${icon('harvest')}Harvest ${money(+h.proposed)}</span>` : '', n && !h ? `<span class="tag crit">${icon('negative')}Negate</span>` : ''].join(' ') || '<span class="muted">—</span>'; } },
+      { k: 'act', label: 'Planned action', f: (t) => { const h = recMap.get(`${t.campaignName}|${t.term}|harvest`); const n = recMap.get(`${t.campaignName}|${t.term}|negative`); return [h ? `<span class="tag good">${icon('harvest')}Harvest${isFinite(+h.proposed) ? ' ' + money(+h.proposed) : ''}</span>` : '', n && !h ? `<span class="tag crit">${icon('negative')}Negate</span>` : ''].join(' ') || '<span class="muted">—</span>'; } },
     ];
     const tot = E.derive(list.reduce((a, t) => E.addM(a, t.m), E.emptyM()));
-    return `<div class="toolbar"><div class="seg">${tabs.map(([k, l, c]) => `<button class="${S.ui.termTab === k ? 'on' : ''}" data-ttab="${k}">${l}<span class="c">${c}</span></button>`).join('')}</div>
-      <select class="select" id="termCamp"><option value="">All campaigns</option>${r.campaigns.map((c) => `<option ${S.ui.termCamp === c.name ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+    return `${r.sb && r.sb.hasTerms ? `<div class="toolbar">${adSeg(true, v.type)}</div>` : ''}<div class="toolbar"><div class="seg">${tabs.map(([k, l, c]) => `<button class="${S.ui.termTab === k ? 'on' : ''}" data-ttab="${k}">${l}<span class="c">${c}</span></button>`).join('')}</div>
+      <select class="select" id="termCamp"><option value="">All campaigns</option>${v.campaigns.map((c) => `<option ${S.ui.termCamp === c.name ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
       <div class="search">${icon('terms')}<input class="input" id="termQ" placeholder="Filter search terms…" value="${esc(S.ui.termQ)}"></div><span class="spacer"></span>
       <button class="btn sm" data-act="export-terms">${icon('download')} Export CSV</button></div>
       <div class="grid g-4" style="margin-bottom:14px">${[['Terms shown', int(list.length)], ['Spend', money(tot.spend)], ['Sales', money(tot.sales)], ['ACOS', tot.sales ? pct(tot.acos) : '—']].map(([l, v]) => `<div class="card kpi"><div class="lbl">${l}</div><div class="val num" style="font-size:21px">${v}</div></div>`).join('')}</div>
-      <div class="card">${table('terms', cols, list, { pageSize: 50, sortKey: 'spend' })}</div>
+      <div class="card">${table('terms', cols, list, { pageSize: 50, sortKey: 'spend', empty: v.type === 'sb' && !r.sb.hasTerms ? 'This Sponsored Brands report has keywords only. See them under Campaigns → Keywords & targets.' : undefined })}</div>
       ${r.stSource === 'bulk' ? '<p class="small muted">Search terms come from the bulk file\'s "SP Search Term Report" sheet. Upload the separate Search Term report to get daily trends.</p>' : ''}`;
   }
   function pTerms() {
@@ -1121,76 +1302,6 @@
     const ps = S.result.products; const b = chartBase();
     mkChart('chProd', { type: 'bar', data: { labels: ps.map((p) => p.sku), datasets: [barDs('Sales', ps.map((p) => p.m.sales), cssVar('--series-1'), { borderWidth: { top: 2 } }), barDs('Spend', ps.map((p) => p.m.spend), cssVar('--series-2'), { borderWidth: { top: 2 } })] },
       options: Object.assign(b, { plugins: Object.assign(b.plugins, { tooltip: Object.assign(b.plugins.tooltip, { callbacks: { label: (c) => ` ${c.dataset.label}: ${money(c.parsed.y)}` } }) }), scales: Object.assign(b.scales, { y: Object.assign(b.scales.y, { ticks: { callback: (v) => moneyTick(v) } }) }) }) });
-  }
-
-  // ------------------------------------------------------------ SPONSORED BRANDS
-  function vBrands() {
-    const r = S.result; const b = r.sb;
-    if (!b) {
-      const rg = historyRange('sb');
-      return `<div class="card"><div class="empty"><div class="ic">${icon('brands')}</div><h3>No Sponsored Brands data for these dates</h3>
-        <p>${rg ? `The Sponsored Brands report history covers ${fmtDate(rg.start)} – ${fmtDateY(rg.end)}. Choose a window in the top bar that includes those dates (for example Last 30 / 60 / 90 days, or Custom dates).` : 'Upload a Sponsored Brands Keyword report (Amazon Ads → Reports → Sponsored Brands → Keyword) together with a period, or on its own under Past reports. A Sponsored Brands Search term report also works.'}</p>
-        ${isAdmin() ? `<button class="btn primary" data-view-go="upload">${icon('upload')} Upload a Sponsored Brands report</button>` : ''}</div></div>`;
-    }
-    const m = b.total; const t = r.settings.targetAcos / 100;
-    const acosW = m.sales ? Math.min(100, m.acos / (t * 2) * 100) : 100; const acosColor = m.acos <= t ? 'var(--good)' : m.acos <= t * 1.3 ? 'var(--warn)' : 'var(--crit)';
-    const tiles = [
-      ['SB spend', moneyK(m.spend), 'var(--series-2)', '', `${int(m.clicks)} clicks`], ['SB sales', moneyK(m.sales), 'var(--series-1)', '', `${int(m.units)} units`],
-      ['ACOS', m.sales ? pct(m.acos) : '—', null, `<div class="target-bar" title="Target ${r.settings.targetAcos}%"><span style="width:${acosW}%;background:${acosColor}"></span><b style="left:50%"></b></div>`, `target ${r.settings.targetAcos}%`],
-      ['ROAS', m.roas.toFixed(2) + 'x', null, '', `CPC ${money(m.cpc)}`], ['Orders', int(m.orders), null, '', `CVR ${pct(m.cvr)}`],
-      ['New-to-brand orders', int(b.ntbOrders), null, '', b.ntbPct ? `${pct(b.ntbPct, 0)} of orders · ${moneyK(b.ntbSales)}` : ''],
-      ['Top-of-search share', b.tosIS ? pct(b.tosIS) : '—', null, '', 'impression-weighted'], ['Detail page views', int(b.dpv), null, '', `${int(m.impressions)} impr.`],
-    ];
-    const recBy = new Map(r.recs.filter((x) => x.sb && x.kw).map((x) => [x.kw, x]));
-    const sugg = (k) => { const x = recBy.get(k); if (!x) return '<span class="muted">keep</span>'; if (x.unit === '$') return `<span class="tag ${x.proposed > x.current ? 'good' : 'crit'}">${x.proposed > x.current ? icon('up') : icon('down')}${money(x.proposed)}</span>`; return `<span class="tag ${/pause|−/i.test(x.proposed) ? 'crit' : 'good'}" title="Manual change: not in the bulk file">${esc(x.proposed)}</span>`; };
-    const kcols = [
-      { k: 'kw', label: 'Keyword / target', sv: (k) => k.keyword, f: (k) => `<b>${esc(k.keyword)}</b> <span class="small muted">${esc(k.matchType.toLowerCase())}</span><small class="trunc muted" style="max-width:240px" title="${esc(k.campaignName)}">${esc(k.campaignName)}</small>` },
-      { k: 'i', label: 'Impr.', n: true, sv: (k) => k.m.impressions, f: (k) => int(k.m.impressions) },
-      { k: 'tos', label: 'Top-of-search', n: true, sv: (k) => k.tosIS, f: (k) => (k.tosIS ? pct(k.tosIS, 0) : '—') },
-      { k: 'c', label: 'Clicks', n: true, sv: (k) => k.m.clicks, f: (k) => int(k.m.clicks) },
-      { k: 's', label: 'Spend', n: true, sv: (k) => k.m.spend, f: (k) => money(k.m.spend) },
-      { k: 'sa', label: 'Sales', n: true, sv: (k) => k.m.sales, f: (k) => money(k.m.sales) },
-      { k: 'o', label: 'Orders', n: true, sv: (k) => k.m.orders, f: (k) => int(k.m.orders) },
-      { k: 'a', label: 'ACOS', n: true, sv: (k) => (k.m.sales ? k.m.acos : 1e9), f: (k) => acosHtml(k.m) },
-      { k: 'ntb', label: 'NTB', n: true, sv: (k) => k.ntbPct, f: (k) => (k.ntbPct ? pct(k.ntbPct, 0) : '—') },
-      { k: 'cpc', label: 'CPC', n: true, sv: (k) => k.m.cpc, f: (k) => money(k.m.cpc) },
-      { k: 'x', label: 'Suggested', f: sugg },
-    ];
-    const tcols = [
-      { k: 't', label: 'Search term', sv: (k) => k.term, f: (k) => `<b>${esc(k.term)}</b><small class="trunc muted" style="max-width:240px">${esc(k.campaignName)}</small>` },
-      { k: 'c', label: 'Clicks', n: true, sv: (k) => k.m.clicks, f: (k) => int(k.m.clicks) }, { k: 's', label: 'Spend', n: true, sv: (k) => k.m.spend, f: (k) => money(k.m.spend) },
-      { k: 'sa', label: 'Sales', n: true, sv: (k) => k.m.sales, f: (k) => money(k.m.sales) }, { k: 'o', label: 'Orders', n: true, sv: (k) => k.m.orders, f: (k) => int(k.m.orders) },
-      { k: 'a', label: 'ACOS', n: true, sv: (k) => (k.m.sales ? k.m.acos : 1e9), f: (k) => acosHtml(k.m) },
-    ];
-    const ccols = [
-      { k: 'n', label: 'Campaign', cls: 'name', sv: (c) => c.name, f: (c) => `<b>${esc(c.name)}</b><small class="muted">${c.adGroups.length} ad group${c.adGroups.length === 1 ? '' : 's'}</small>` },
-      { k: 's', label: 'Spend', n: true, sv: (c) => c.m.spend, f: (c) => money(c.m.spend) }, { k: 'sa', label: 'Sales', n: true, sv: (c) => c.m.sales, f: (c) => money(c.m.sales) },
-      { k: 'a', label: 'ACOS', n: true, sv: (c) => (c.m.sales ? c.m.acos : 1e9), f: (c) => acosHtml(c.m) }, { k: 'r', label: 'ROAS', n: true, sv: (c) => c.m.roas, f: (c) => c.m.roas.toFixed(2) },
-      { k: 'o', label: 'Orders', n: true, sv: (c) => c.m.orders, f: (c) => int(c.m.orders) }, { k: 'ntb', label: 'New-to-brand', n: true, sv: (c) => c.ntbPct, f: (c) => (c.ntbPct ? pct(c.ntbPct, 0) : '—') },
-      { k: 't', label: 'Top-of-search', n: true, sv: (c) => c.tosIS, f: (c) => (c.tosIS ? pct(c.tosIS, 0) : '—') }, { k: 'cpc', label: 'CPC', n: true, sv: (c) => c.m.cpc, f: (c) => money(c.m.cpc) },
-    ];
-    const tab = b.hasTerms ? S.ui.sbTab : 'keywords';
-    const nRec = r.recs.filter((x) => x.sb).length; const nBulk = r.recs.filter((x) => x.sb && !x.infoOnly).length;
-    const ks = b.keywords.slice(0, 12);
-    return `<div class="kpis">${tiles.map(([l, v, c, extra, foot]) => `<div class="card kpi"><div class="lbl">${c ? `<i style="background:${c}"></i>` : ''}${l}</div><div class="val num">${v}</div><div class="foot">${foot ? `<span>${foot}</span>` : ''}</div>${extra || ''}</div>`).join('')}</div>
-      <div class="grid g-main mt">
-        <div class="card"><div class="card-h"><h3>Keyword spend vs sales</h3><span class="sub">top ${ks.length} by spend</span><span class="spacer"></span>${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="card-b"><div class="chart-wrap" style="height:${Math.max(220, ks.length * 34 + 40)}px"><canvas id="chSbKw"></canvas></div></div></div>
-        <div class="card"><div class="card-h"><h3>Sponsored Brands actions</h3></div><div class="card-b">
-          <div class="opt-tiles">${['sbBid', 'sbPause', 'sbNegative'].map((k) => `<div class="opt-tile" data-go-cat="${k}"><b class="num">${r.recs.filter((x) => x.category === k).length}</b><span>${CATS[k].label}</span></div>`).join('')}</div>
-          <p class="small" style="margin-top:14px">${nRec ? (b.bulkEntities ? `${b.matched} of ${b.keywords.length} keywords were found in the bulk file's Sponsored Brands sheets. ${nBulk} change${nBulk === 1 ? '' : 's'} can be written to the bulk file; the rest are listed as manual changes.` : `The bulk file has no Sponsored Brands rows, so these ${nRec} changes are listed as manual changes. To have them written to the bulk file, tick "Sponsored Brands" when downloading the bulk file from Amazon.`) : 'No Sponsored Brands changes needed at the current settings.'}</p>
-          <p class="small muted">${esc(fmtDate(b.start))} – ${esc(fmtDateY(b.end))} · ${b.days} days${S.sbMeta ? ` · ${S.sbMeta.reports} report${S.sbMeta.reports > 1 ? 's' : ''}, ${S.sbMeta.coveredDays}/${S.sbMeta.days} days covered` : ''}${b.scaled ? ' · a summary report spanning more days than this window was prorated by day' : ''}.</p>
-        </div></div>
-      </div>
-      <div class="card mt"><div class="card-h"><h3>Campaigns</h3></div><div class="card-b" style="padding:12px 0 0">${table('sbCamps', ccols, b.campaigns, { sortKey: 's' })}</div></div>
-      <div class="card mt"><div class="card-h"><h3>${tab === 'terms' ? 'Search terms' : 'Keywords & targets'}</h3>${b.hasTerms ? `<span class="spacer"></span><div class="seg"><button class="${tab === 'keywords' ? 'on' : ''}" data-sbtab="keywords">Keywords</button><button class="${tab === 'terms' ? 'on' : ''}" data-sbtab="terms">Search terms</button></div>` : ''}</div>
-        <div class="card-b" style="padding:12px 0 0">${tab === 'terms' ? table('sbTerms', tcols, b.terms, { pageSize: 50, sortKey: 's' }) : table('sbKw', kcols, b.keywords, { pageSize: 50, sortKey: 's' })}</div></div>`;
-  }
-  function pBrands() {
-    $$('[data-sbtab]').forEach((x) => x.addEventListener('click', () => { S.ui.sbTab = x.dataset.sbtab; rerenderView(); }));
-    const b = S.result.sb; if (!b) return; const ks = b.keywords.slice(0, 12); const b2 = chartBase();
-    mkChart('chSbKw', { type: 'bar', data: { labels: ks.map((k) => (k.keyword.length > 30 ? k.keyword.slice(0, 29) + '…' : k.keyword)), datasets: [barDs('Sales', ks.map((k) => k.m.sales), cssVar('--series-1')), barDs('Spend', ks.map((k) => k.m.spend), cssVar('--series-2'))] },
-      options: Object.assign(b2, { indexAxis: 'y', interaction: { mode: 'index', axis: 'y', intersect: false }, plugins: Object.assign(b2.plugins, { tooltip: Object.assign(b2.plugins.tooltip, { callbacks: { title: (it) => ks[it[0].dataIndex].keyword, label: (c) => ` ${c.dataset.label}: ${money(c.parsed.x)}`, afterBody: (it) => { const k = ks[it[0].dataIndex]; return [`ACOS: ${k.m.sales ? pct(k.m.acos) : 'no sales'}`, `Orders: ${k.m.orders.toFixed(0)}`]; } } }) }),
-        scales: { x: { grid: { color: cssVar('--grid') }, border: { display: false }, beginAtZero: true, ticks: { callback: (v) => moneyTick(v) } }, y: { grid: { display: false }, border: { color: cssVar('--axis') } } } }) });
   }
 
   // ------------------------------------------------------------ TRENDS & HISTORY
@@ -1274,9 +1385,9 @@
   // ------------------------------------------------------------ CLIENT REPORT
   function vReport() {
     const r = S.result; const sel = r.recs.filter((x) => (x.selected || x.done) && !x.infoOnly); // the client report covers applied and planned changes
-    const cnt = (c) => sel.filter((x) => x.category === c).length;
+    const cnt = (c) => sel.filter((x) => viewCat(x) === c).length; const v = adView('all');
     const ai = (S.period.ai && S.period.ai.client) || '';
-    const top = r.terms.filter((t) => t.m.orders).sort((a, b) => b.m.sales - a.m.sales).slice(0, 8);
+    const top = v.terms.filter((t) => t.m.orders).sort((a, b) => b.m.sales - a.m.sales).slice(0, 8);
     const changes = [
       ['bid', 'Bid optimisations', 'Raised bids on profitable targets and lowered them where ACOS ran above target.'],
       ['harvest', 'New exact-match keywords', 'Converting customer searches moved into dedicated manual campaigns.'],
@@ -1284,9 +1395,7 @@
       ['placement', 'Placement adjustments', 'Shifted bid boosts toward the placements that convert.'],
       ['budget', 'Budget changes', 'Funded profitable campaigns that were running out of budget.'],
       ['productAd', 'Product ad changes', 'Paused products losing money in shared ad groups.'],
-      ['sbBid', 'Sponsored Brands bids', 'Moved SB keyword bids toward the target ACOS.'],
-      ['sbPause', 'Sponsored Brands pauses', 'Paused SB keywords spending without orders.'],
-      ['sbNegative', 'Sponsored Brands negatives', 'Blocked SB searches that spent without converting.'],
+      ['create', 'New campaigns and ads', 'Keywords and products that hardly got clicks now have a budget of their own.'],
     ].filter(([k]) => cnt(k));
     return `<div class="toolbar no-print"><span class="muted small">A ready-to-share summary of this period. Use Print to save it as a PDF.</span><span class="spacer"></span><button class="btn" data-act="export-plan">${icon('file')} Export plan (.xlsx)</button><button class="btn primary" data-act="print">${icon('print')} Print / Save PDF</button></div>
     <div class="report">
@@ -1294,24 +1403,24 @@
         <div style="position:relative;z-index:1"><h2>${esc(S.client.name)}: Advertising Performance Review</h2><p>${r.sb ? 'Sponsored Products & Sponsored Brands' : 'Sponsored Products'} · ${esc(winLabel() || periodLabel(S.period))} · Prepared by PRIME AMZ · Ads Intelligence</p></div></div>
       <div class="report-body">
         <h3>Performance at a glance</h3>
-        ${kpiTiles(r, compareBase())}
-        ${r.daily.length ? `<h3>Daily sales and spend</h3><div style="display:flex;justify-content:flex-end;margin-bottom:6px">${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="chart-wrap sm"><canvas id="chRep"></canvas></div>` : ''}
+        ${kpiTiles(r, compareBase('all'), false, v)}
+        ${v.daily.length ? `<h3>Daily sales and spend</h3><div style="display:flex;justify-content:flex-end;margin-bottom:6px">${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="chart-wrap sm"><canvas id="chRep"></canvas></div>` : ''}
         <h3>Summary</h3>
         <div class="ai-box">${aiHtml(ai || ruleSummary())}</div>
         <h3>Highlights</h3>
         <div class="insights">${r.insights.slice(0, 5).map(insightHtml).join('')}</div>
         ${changes.length ? `<h3>Optimisations this cycle</h3><div class="change-list">${changes.map(([k, t, d]) => `<div class="change-item"><b class="num" style="color:var(--brand)">${cnt(k)}</b><div><strong>${t}</strong>${d}</div></div>`).join('')}</div>` : ''}
         <h3>Campaign performance</h3>
-        <div class="table-wrap" style="border:1px solid var(--border)"><table class="t"><thead><tr><th>Campaign</th><th class="n">Spend</th><th class="n">Sales</th><th class="n">ACOS</th><th class="n">ROAS</th><th class="n">Orders</th></tr></thead><tbody>${r.campaigns.map((c) => `<tr><td class="name">${esc(c.name)}</td><td class="n">${money(c.m.spend)}</td><td class="n">${money(c.m.sales)}</td><td class="n">${acosHtml(c.m)}</td><td class="n">${c.m.roas.toFixed(2)}</td><td class="n">${int(c.m.orders)}</td></tr>`).join('')}</tbody></table></div>
-        ${r.sb ? `<h3>Sponsored Brands</h3>${sbSnapshot(r).replace('<div class="card mt">', '<div class="card">').replace(/<a data-view-go[^]*?<\/a>/, '')}
-        <div class="table-wrap" style="border:1px solid var(--border);margin-top:12px"><table class="t"><thead><tr><th>Keyword</th><th class="n">Spend</th><th class="n">Sales</th><th class="n">ACOS</th><th class="n">Orders</th><th class="n">New-to-brand</th></tr></thead><tbody>${r.sb.keywords.slice(0, 8).map((k) => `<tr><td><b>${esc(k.keyword)}</b> <span class="small muted">${esc(k.matchType.toLowerCase())}</span></td><td class="n">${money(k.m.spend)}</td><td class="n">${money(k.m.sales)}</td><td class="n">${acosHtml(k.m)}</td><td class="n">${int(k.m.orders)}</td><td class="n">${k.ntbPct ? pct(k.ntbPct, 0) : '—'}</td></tr>`).join('')}</tbody></table></div>` : ''}
+        <div class="table-wrap" style="border:1px solid var(--border)"><table class="t"><thead><tr><th>Campaign</th><th class="n">Spend</th><th class="n">Sales</th><th class="n">ACOS</th><th class="n">ROAS</th><th class="n">Orders</th></tr></thead><tbody>${v.campaigns.map((c) => `<tr><td class="name">${esc(c.name)}${c.sb ? ' ' + sbTag : ''}</td><td class="n">${money(c.m.spend)}</td><td class="n">${money(c.m.sales)}</td><td class="n">${acosHtml(c.m)}</td><td class="n">${c.m.roas.toFixed(2)}</td><td class="n">${int(c.m.orders)}</td></tr>`).join('')}</tbody></table></div>
+        ${r.sb ? `<h3>By ad type</h3>${adTypeCard(r).replace('card mt', 'card').replace(/<div class="card-h">[^]*?<\/div>/, '')}
+        ${r.sb.keywords.length ? `<h3>Top Sponsored Brands keywords</h3><div class="table-wrap" style="border:1px solid var(--border)"><table class="t"><thead><tr><th>Keyword</th><th class="n">Spend</th><th class="n">Sales</th><th class="n">ACOS</th><th class="n">Orders</th><th class="n">New-to-brand</th></tr></thead><tbody>${r.sb.keywords.slice(0, 8).map((k) => `<tr><td><b>${esc(k.keyword)}</b> <span class="small muted">${esc(k.matchType.toLowerCase())}</span></td><td class="n">${money(k.m.spend)}</td><td class="n">${money(k.m.sales)}</td><td class="n">${acosHtml(k.m)}</td><td class="n">${int(k.m.orders)}</td><td class="n">${k.ntbPct ? pct(k.ntbPct, 0) : '—'}</td></tr>`).join('')}</tbody></table></div>` : ''}` : ''}
         ${top.length ? `<h3>Top converting customer searches</h3><div class="table-wrap" style="border:1px solid var(--border)"><table class="t"><thead><tr><th>Search term</th><th class="n">Clicks</th><th class="n">Spend</th><th class="n">Sales</th><th class="n">ACOS</th></tr></thead><tbody>${top.map((t) => `<tr><td><b>${esc(t.term)}</b></td><td class="n">${int(t.m.clicks)}</td><td class="n">${money(t.m.spend)}</td><td class="n">${money(t.m.sales)}</td><td class="n">${acosHtml(t.m)}</td></tr>`).join('')}</tbody></table></div>` : ''}
         <p class="small muted" style="margin-top:26px">Report generated ${new Date().toLocaleDateString('en-US', { dateStyle: 'medium' })} · Target ACOS ${r.settings.targetAcos}% · Source: Amazon Ads bulk file, Sponsored Products search term ${r.window.mode === 'window' ? `reports (${esc(winLabel())})` : 'report'}${r.sb ? ' and Sponsored Brands report' : ''}.</p>
       </div>
     </div>`;
   }
   function pReport() {
-    const r = S.result; if (!r.daily.length) return; const b = chartBase(); b.animation = false;
+    const r = adView('all'); if (!r.daily.length) return; const b = chartBase(); b.animation = false;
     mkChart('chRep', { type: 'line', data: { labels: r.daily.map((d) => fmtDate(d.date)), datasets: [lineDs('Sales', r.daily.map((d) => +d.sales.toFixed(2)), cssVar('--series-1')), lineDs('Spend', r.daily.map((d) => +d.spend.toFixed(2)), cssVar('--series-2'))] }, options: Object.assign(b, { plugins: Object.assign(b.plugins, { tooltip: Object.assign(b.plugins.tooltip, { callbacks: { label: (c) => ` ${c.dataset.label}: ${money(c.parsed.y)}` } }) }), scales: Object.assign(b.scales, { y: Object.assign(b.scales.y, { ticks: { callback: (v) => moneyTick(v) } }) }) }) });
   }
 
@@ -1518,7 +1627,7 @@
     ['negConfidence', 'Negative: confidence', '%', 'How sure the data must be that a term converts below break-even (for target ACOS at its own cost per click) before it is negated. 80% ≈ spend of 1.6x one allowed sale with no order; 90% ≈ 2.3x.'],
     ['harvestMinOrders', 'Harvest: minimum orders', '', 'Orders a search term needs before it is ticked to move into a manual Exact campaign. Terms with fewer are listed as unticked candidates.'],
     ['harvestMaxAcosMultiple', 'Harvest: max ACOS', 'x target', 'Only harvest terms with ACOS at or below this multiple of target.'],
-    ['harvestBudget', 'New campaign daily budget', '$', 'Budget for each new harvest campaign.'],
+    ['harvestBudget', 'New campaign daily budget', '$', 'Budget for each new campaign. Test campaigns can start lower.'],
     ['lowImpressions', 'Low-visibility threshold', 'impr.', 'Targets under this many impressions per period get a small bid raise.'],
     ['budgetCapUtil', 'Budget-capped at', '%', 'Average daily spend ÷ budget at or above this counts as budget-capped.'],
     ['placementMaxPct', 'Max placement adjustment', '%', 'Upper limit for placement bid boosts.'],
@@ -1607,10 +1716,10 @@
   }
 
   // ------------------------------------------------------------ modals
-  function modal(title, body, foot, narrow) {
+  function modal(title, body, foot, narrow, keep) { // keep: a click beside it does not close it
     const bg = document.createElement('div'); bg.className = 'modal-bg';
     bg.innerHTML = `<div class="modal ${narrow ? 'narrow' : ''}" role="dialog" aria-modal="true"><div class="modal-h"><h3>${title}</h3><button class="btn ghost sm" data-close aria-label="Close">✕</button></div><div class="modal-b">${body}</div>${foot ? `<div class="modal-f">${foot}</div>` : ''}</div>`;
-    bg.addEventListener('click', (e) => { if (e.target === bg || e.target.closest('[data-close]')) bg.remove(); });
+    bg.addEventListener('click', (e) => { if ((e.target === bg && !keep) || e.target.closest('[data-close]')) bg.remove(); });
     document.body.appendChild(bg); return bg;
   }
   async function addBrandTerm(term) {
@@ -1656,8 +1765,9 @@
   document.addEventListener('click', (e) => {
     const nav = e.target.closest('[data-view]'); if (nav) { S.view = nav.dataset.view; $('#side').classList.remove('open'); render(); window.scrollTo(0, 0); return; }
     const go = e.target.closest('[data-view-go]'); if (go) { S.view = go.dataset.viewGo; render(); window.scrollTo(0, 0); return; }
-    const gc = e.target.closest('[data-go-cat]'); if (gc) { S.ui.cat = gc.dataset.goCat; S.view = 'actions'; render(); window.scrollTo(0, 0); return; }
+    const gc = e.target.closest('[data-go-cat]'); if (gc) { S.ui.cat = gc.dataset.goCat; S.ui.planAd = 'all'; S.ui.done = 'open'; S.view = 'actions'; render(); window.scrollTo(0, 0); return; }
     const op = e.target.closest('[data-open-period]'); if (op) { selectPeriod(op.dataset.openPeriod).then(() => { S.view = 'overview'; render(); }); return; }
+    const ad = e.target.closest('[data-ad]'); if (ad) { S.ui.ad = ad.dataset.ad; S.ui.openCamp = null; S.ui.termCamp = ''; Object.values(S.tables).forEach((t) => { t.page = 0; }); if (S.view === 'report') return; rerenderView(); return; }
     const a = e.target.closest('[data-act]'); if (!a) return;
     const act = a.dataset.act;
     if (act === 'download') { downloadBulk(); }
@@ -1666,10 +1776,11 @@
     else if (act === 'export-terms') { const ws = XLSX.utils.json_to_sheet(termRows(termsFiltered())); const blob = new Blob([XLSX.utils.sheet_to_csv(ws)], { type: 'text/csv' }); const url = URL.createObjectURL(blob); const l = document.createElement('a'); l.href = url; l.download = `search_terms_${fileSafe(S.client.name)}.csv`; l.click(); URL.revokeObjectURL(url); }
     else if (act === 'print') window.print();
     else if (act === 'more-insights') { S.ui.allInsights = !S.ui.allInsights; const y = window.scrollY; rerenderView(); window.scrollTo(0, y); }
+    else if (act === 'create') createModal();
     else if (act === 'new-client') newClientModal();
     else if (act === 'add-brand') addBrandTerm(a.dataset.term);
     else if (act === 'rename-client') renameClientModal();
-    else if (act === 'sel-prio') { S.result.recs.forEach((r) => { r.selected = r.done ? false : r.defaultSelected; const d = !r.done && (S.period.decisions || {})[r.key]; if (d) delete d.s; }); syncLinked(); saveDecisions(); rerenderView(); }
+    else if (act === 'sel-prio') { S.result.recs.forEach((r) => { r.selected = r.done || r.problem ? false : r.defaultSelected; const d = !r.done && (S.period.decisions || {})[r.key]; if (d) delete d.s; }); syncLinked(); saveDecisions(); rerenderView(); }
     else if (act === 'mark-done') markBatchDone();
     else if (act === 'applied-history') appliedHistory();
     else if (act === 'pending-discard') saveDone({ pending: null }, 'OK: those changes stay open');

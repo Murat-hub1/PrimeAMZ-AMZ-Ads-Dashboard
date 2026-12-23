@@ -69,6 +69,11 @@
   const canonEntity = (x) => String(x || '').trim().toLowerCase().replace(/\s+/g, ' ').replace(/(^|\s)[a-z]/g, (c) => c.toUpperCase());
   const niceDay = (d) => { const x = new Date(d + 'T00:00:00Z'); return isNaN(x) ? d : x.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }); };
   const stoppedText = (old, now, cur) => `Stopped selling: ${cnt(old.m.clicks / old.n * 14)} clicks and ${cnt(old.m.orders / old.n * 14)} orders per 14 days before, ${cnt(now.m.clicks)} clicks and ${cnt(now.m.orders)} orders in the last 14. The bid of ${fmt$(cur)} is below the ${fmt$(old.m.cpc)} a click used to cost. This brings part of it back.`;
+  /** A search as Amazon accepts it for a keyword: letters, digits, spaces and - & + [ ] ' " with dots inside words. Matching ignores the rest anyway. */
+  const kwText = (t) => {
+    let x = String(t || '').replace(/[^\p{L}\p{M}\p{N}\s\-&+[\]'".]/gu, ' '); if ((x.match(/"/g) || []).length % 2) x = x.replace(/"/g, ' ');
+    return x.replace(/(^|\s)[-+.]+(?=\s|$)/g, '$1').replace(/(^|\s)[-+.]+/g, '$1').replace(/[-+.]+(?=\s|$)/g, '').replace(/\s+/g, ' ').trim();
+  };
   const aboveTarget = (m, T) => m.sales > 0 && m.spend / m.sales > T + 1e-9; // has sales, at an ACOS over target T
   const cnt = (n) => (Math.abs(n - Math.round(n)) < 0.05 ? String(Math.round(n)) : n.toFixed(1));
   // Poisson probability of seeing <= k orders when lambda are expected
@@ -495,6 +500,8 @@
     return [...map.values()].map((t) => { t.targetings = [...t.targetings]; derive(t.m); return t; });
   }
 
+  const termTag = (m, T, cpa, minClicks) => (m.orders > 0 ? (m.acos <= T ? 'Winner' : m.acos <= T * 1.5 ? 'Profitable-ish' : 'Unprofitable') : m.spend >= cpa && m.clicks >= minClicks ? 'Wasted' : m.clicks >= 3 ? 'Watch' : 'Learning');
+
   function dailySeries(stRows) {
     const days = new Map();
     stRows.forEach((r) => {
@@ -765,7 +772,7 @@
    *         Bids are then judged on their own dates (see evidence) and changes that are too new wait.
    *  planRecs – the plan's recommendations, for views that only show other dates
    */
-  function analyze({ bulk, st, sb, sbKw: sbKwHistory, tg, window: win, period, currency, plan: P, planRecs, settings: userSettings = {} }) {
+  function analyze({ bulk, st, sb, sbKw: sbKwHistory, tg, window: win, period, currency, plan: P, planRecs, custom, settings: userSettings = {} }) {
     setCurrency(currency || (st && st.currency));
     const S = Object.assign({}, DEFAULT_SETTINGS, userSettings);
     const T = S.targetAcos / 100;
@@ -892,7 +899,7 @@
     const asinTargets = new Set(model.targets.filter((t) => /asin="/i.test(t.expression)).map((t) => (t.expression.match(/asin="([^"]+)"/i) || [])[1]).filter(Boolean).map((x) => x.toLowerCase()));
     const negSet = new Set(model.negatives.map((n) => `${n.campaignId}|${n.adGroupId || ''}|${(n.keywordText || n.expression).toLowerCase()}`));
     const campNegSet = new Set(model.negatives.filter((n) => n.entity === 'Campaign Negative Keyword').map((n) => `${n.campaignId}|${n.keywordText.toLowerCase()}`));
-    const isNegated = (cid, gid, text) => negSet.has(`${cid}|${gid}|${text}`) || negSet.has(`${cid}||${text}`) || campNegSet.has(`${cid}|${text}`) || negSet.has(`${cid}|${gid}|asin="${text}"`);
+    const isNegated = (cid, gid, term) => [...new Set([term, kwText(term)])].some((text) => negSet.has(`${cid}|${gid}|${text}`) || negSet.has(`${cid}||${text}`) || campNegSet.has(`${cid}|${text}`) || negSet.has(`${cid}|${gid}|asin="${text}"`));
 
     // Changes are only suggested where ads run: searches from paused or archived campaigns and ad groups (or
     // ones that are not in the bulk file) still count in the totals and in what is known about a search.
@@ -986,7 +993,7 @@
       changesByKey.forEach((l, k) => {
         const x = l[l.length - 1];
         if (now.has(k)) settingLine(l, now.get(k)).dropped.forEach((y) => notTaken.add(y.id));
-        else if (x.y === 'negative' && model.negatives.length) { const [, cid, gid] = k.split('|'); if (model.adGroups.has(gid) && !isNegated(cid, gid, x.t)) notTaken.add(x.id); } else if (x.y === 'harvest' && idle && !exactKeywords.has(x.t) && !asinTargets.has(x.t)) notTaken.add(x.id);
+        else if (x.y === 'negative' && model.negatives.length) { const [, cid, gid] = k.split('|'); if (model.adGroups.has(gid) && !isNegated(cid, gid, x.t)) notTaken.add(x.id); } else if (x.y === 'harvest' && idle && !exactKeywords.has(x.t) && !exactKeywords.has(kwText(x.t)) && !asinTargets.has(x.t)) notTaken.add(x.id); else if (x.y === 'create' && /Daily Budget$/.test(k) && !campByName.has(nk(x.t))) notTaken.add(x.id);
       });
     }
     const learned = P ? learnFrom() : { outcomes: [], steps: { up: 1, down: 1 }, last: new Map() };
@@ -1020,6 +1027,7 @@
             rows = t ? targetRows(t, t.campaignName) : (kwRows.id.get(own) || []).concat(kwRows.key.get(tKey(x.c, x.g, x.t, mt)) || []); end = P.kwEnd || ''; } else if (/^sb(Bid|Pause)$/.test(x.y)) { rows = sbRowsOf.get('#' + own) || sbRowsOf.get(`${nk(x.c)}|${nk(x.t)}|${mt}`) || []; end = P.sbEnd || ''; } else if (/^(placement|budget|strategy)$/.test(x.y)) rows = stRows.filter((r) => nk(r.campaignName) === nk(x.c));
           else if (x.y === 'negative' && !x.iso) rows = termRowsOf.get(`${nk(x.c)}|${nk(x.g)}|${x.t}`) || [];
           else if (x.y === 'harvest') rows = P.kw ? syncIds(P.kw).filter((r) => isHarvestCampaign(r.campaignName) && nk(r.targeting).replace(/^asin="?|"$/g, '') === nk(x.t)) : [];
+          else if (x.y === 'sbKeyword') { rows = sbRowsOf.get(`${nk(x.c)}|${nk(kwText(x.t))}|exact`) || []; end = P.sbEnd || ''; } else if (x.y === 'create') { rows = stRows.filter((r) => nk(r.campaignName) === nk(x.t)); if (rows.some((r) => r.date < x.d)) return; } // only campaigns that are new since then
           if (!rows || !end) return;
           const a0 = addDays(x.d, 1); let a1 = addDays(x.d, SPAN); if (next && addDays(next.d, -1) < a1) a1 = addDays(next.d, -1); if (end < a1) a1 = end;
           let b0 = addDays(x.d, -SPAN); if (prev && prev.d >= b0) b0 = addDays(prev.d, 1); const b1 = addDays(x.d, -1);
@@ -1029,7 +1037,7 @@
           o = { b: { d: nB, spend: r2(before.m.spend), sales: r2(before.m.sales), orders: r2(before.m.orders) }, a: { d: nA, spend: r2(after.m.spend), sales: r2(after.m.sales), orders: r2(after.m.orders) } };
           const over = next && end >= addDays(next.d, -1); const closed = nA >= SPAN / 2 || over; const early = over ? 'none' : 'early';
           if (x.y === 'negative') o.r = nA < MIN ? early : !before.m.spend ? 'none' : after.m.spend / nA > before.m.spend / Math.max(nB, 1) * 0.15 ? 'worse' : 'worked';
-          else if (x.y === 'harvest') o.r = nA < MIN || (after.m.clicks < 10 && !after.m.orders) ? early : after.m.orders && after.m.acos <= T1 ? 'worked' : belowBreakEven(after.m, x.c) >= 0.9 ? 'worse' : 'flat';
+          else if (/^(harvest|create|sbKeyword)$/.test(x.y)) o.r = nA < MIN || (after.m.clicks < 10 && !after.m.orders) ? early : after.m.orders && after.m.acos <= T1 ? 'worked' : belowBreakEven(after.m, x.c) >= 0.9 ? 'worse' : 'flat';
           else if (nA < MIN || nB < MIN) o.r = split ? 'split' : nA < MIN ? early : 'none';
           else if (before.m.clicks + after.m.clicks < 10) o.r = closed ? 'none' : 'early';
           else {
@@ -1092,14 +1100,14 @@
     // one sale is not enough evidence to move a search into its own campaign and block it in the source.
     // One search gets one new keyword, however many campaigns it sold in: the best one is the source, and the
     // orders of campaigns that advertise the same products count together.
-    const fits = (t, words) => t.length <= 80 && t.split(/\s+/).length <= words; // Amazon's limits for keywords and negatives
+    const fits = (t, words) => { const x = kwText(t); return !!x && x.length <= 80 && x.split(/\s+/).length <= words; }; // Amazon's limits for keywords and negatives
     const skusOf = (gid) => { const g = model.adGroups.get(gid); return new Set(g ? g.ads.filter((a) => a.state === 'enabled').map((a) => a.sku || a.asin) : []); };
     const bySearch = new Map();
     decisionTerms.forEach((t) => {
       if (!t.live || !t.m.clicks) return;
       const asin = isAsin(t.term);
       if (asin && ownAsins.has(t.term)) return; // own product pages: keep them in the auto campaign
-      if (asin ? asinTargets.has(t.term) : exactKeywords.has(t.term) || !fits(t.term, 10)) return;
+      if (asin ? asinTargets.has(t.term) : exactKeywords.has(t.term) || exactKeywords.has(kwText(t.term)) || !fits(t.term, 10)) return;
       if (!model.adGroups.get(t.adGroupId)) return;
       const c = campById.get(t.campaignId);
       if (c && /manual/i.test(c.targetingType) && t.targetings.some((x) => x.toLowerCase() === t.term)) return; // already a keyword there
@@ -1379,6 +1387,119 @@
         impact: { type: 'savings', value: (a.m.spend - a.m.sales * T1) * 14 / bulkN }, m: a.m, cut: a.m.spend / bulkN });
     });
 
+    // ---- 7b. New campaigns: a budget belongs to a campaign, so one keyword or product can take nearly all of it.
+    // Keywords go short when that budget runs out (when it doesn't, their bid is the reason: see the bid rules). Products
+    // go short in a shared ad group whatever the budget, because Amazon picks one of them for each search. The ones that
+    // go short move out; what sells stays where it is and keeps its history.
+    if (P || !useWin) {
+      const daily = Math.max(1, spC.reduce((a, c) => a + ((campaignStats.find((x) => x.id === c.id) || {}).avgDaily || 0), 0));
+      const on = (id) => { const c = campById.get(id); return !!c && c.state === 'enabled'; }; const liveGroup = (id) => { const g = model.adGroups.get(id); return !!g && g.state === 'enabled' && on(g.campaignId); };
+      const liveAds = model.ads.filter((a) => a.state === 'enabled' && liveGroup(a.adGroupId)); const nameOf = (a) => a.sku || a.asin;
+      const canShow = (a) => !a.eligibility || !/ineligible|not eligible/i.test(a.eligibility);
+      const alone = liveAds.filter((a) => model.adGroups.get(a.adGroupId).ads.filter((x) => x.state === 'enabled').length === 1); // products with a place of their own
+      const homeOf = (a) => { const l = alone.filter((x) => nameOf(x) === nameOf(a) || (a.asin && x.asin === a.asin)); return l.find((x) => x.m.impressions || nameOf(x) === nameOf(a)) || l[0] || null; };
+      const allAds = new Map(); liveAds.forEach((a) => put(allAds, nameOf(a), a)); const clicksOf = (sku) => (allAds.get(sku) || []).reduce((x, a) => x + a.m.clicks, 0);
+      const waits = new Set(waiting.map((w) => `${w.adGroupId || ''}|${w.target}`));
+      const seen = (t, c) => (P && P.kw ? between(targetRows(t, c.name), addDays(P.kwEnd, -(S.planBidDays - 1)), P.kwEnd).m : (useTg && tgCamps.has(nk(c.name)) && (tgById.get(t.keywordId || t.targetId) || tgByKey.get(tKey(c.name, t.adGroupName, t.text, t.kind === 'keyword' ? t.matchType : '-')))) || t.m);
+      const adsOf = (g) => g.ads.filter((a) => a.state === 'enabled').map((a) => ({ sku: a.sku, asin: a.asin }));
+      const itemOf = (t, bid) => (t.kind === 'keyword' ? { text: t.keywordText, match: t.matchType.toLowerCase(), bid } : { text: t.text, expression: t.expression, bid });
+      const sumM = (l) => derive(l.reduce((a, m) => addM(a, m), emptyM())); const quote = (l) => l.map((x) => `"${x}"`).join(', ');
+      const ideas = [];
+      const propose = (c, suffix, o) => {
+        const home = harvestHome(model, c.name.replace(/ \| (exact|test|products|top) \| pamz( \d+)?$/i, '').slice(0, 125 - suffix.length), suffix);
+        if (home.campaign) { const n = Math.max(model.targets.filter((t) => t.campaignId === home.campaign.id && t.state === 'enabled').length, 1); if (home.campaign.m.clicks < 10 * n) return; } // still testing what it got last time
+        const hm = home.campaign && o.type !== 'top' ? home.campaign.m : null; const poor = hm && hm.clicks >= 40 && (!hm.sales || hm.acos > Math.max(tOf(c.name) * 1.5, aimOf(c.name))) ? ` The keywords and products it tested before ${hm.sales ? `run at ${fmtP(hm.acos)} ACOS` : 'did not sell'}, so this one is not ticked.` : '';
+        const spec = { name: home.name, campaignId: home.campaign ? home.campaign.id : '', targeting: o.targeting, budget: home.campaign ? home.campaign.budget : o.budget, strategy: 'down', portfolioId: (c.row && c.row.portfolioId) || '', groups: o.groups, pause: o.pause || [] };
+        ideas.push({ c, o, spec, poor });
+      };
+      spC.forEach((c) => {
+        if (c.state !== 'enabled' || /\| (test|products|top) \| pamz( \d+)?$/i.test(c.name)) return;
+        const cs = campaignStats.find((x) => x.id === c.id); const T1 = tOf(c.name); const n = Math.max(1, cs.days);
+        const full = n >= 7 && (cs.util >= S.budgetCapUtil / 100 || (cs.cappedDays !== null && cs.cappedDays >= 5 && cs.cappedDays >= n * 0.3));
+        const runsOut = cs.cappedDays ? `its budget runs out (${cs.cappedDays} of ${n} days)` : `its budget is used up (${fmtP(Math.min(1, cs.util)).replace('.0%', '%')})`;
+        const worthClick = campAov(c.name) * cvrPrior(c.name) * aimOf(c.name) / 0.85; const start = (cur) => r2(clamp(clamp(worthClick, cur * 0.6, cur), S.minBid, S.maxBid)); // not above what it bids now, and lower when a click isn't worth that
+        const testBudget = (items) => Math.max(Math.min(5, S.harvestBudget), Math.min(S.harvestBudget, Math.ceil(items.reduce((a, x) => a + x, 0) * 0.85 * 2.5))); // about 2-3 clicks a day for each
+        const groupsOf = (list, bidOf) => { const by = new Map(); list.forEach((x) => put(by, `${x.t.adGroupId}|${x.t.kind}`, x)); return [...by.values()].map((l) => { const g = model.adGroups.get(l[0].t.adGroupId); return { name: g.name, products: adsOf(g), items: l.map((x) => itemOf(x.t, bidOf(x))), negatives: [] }; }); };
+
+        // -- keywords
+        if (full && /manual/i.test(c.targetingType)) {
+          const list = model.targets.filter((t) => t.campaignId === c.id && t.state === 'enabled' && liveGroup(t.adGroupId) && t.effBid).map((t) => ({ t, m: seen(t, c) })).sort((a, b) => b.m.spend - a.m.spend);
+          const spend = list.reduce((a, x) => a + x.m.spend, 0); const clicks = list.reduce((a, x) => a + x.m.clicks, 0); const lead = Math.max(1, Math.min(3, Math.floor(list.length / 4)));
+          const share = spend ? list.slice(0, lead).reduce((a, x) => a + x.m.spend, 0) / spend : 0;
+          if (list.length >= 3 && clicks >= 40 && share >= 0.6) {
+            const sold = new Set(decisionTerms.filter((t) => t.m.orders > 0).flatMap((t) => t.term.split(/\s+/)).filter((w) => w.length > 2));
+            const fit = (x) => { const w = String(x.t.keywordText || '').toLowerCase().split(/\s+/).filter((y) => y.length > 2); return w.length ? w.filter((y) => sold.has(y)).length / w.length : 0; };
+            const short = list.slice(lead).filter((x) => x.m.clicks < 5 && !waits.has(`${x.t.adGroupId}|${x.t.text}`)).sort((a, b) => b.m.orders - a.m.orders || fit(b) - fit(a) || b.m.impressions - a.m.impressions);
+            const move = short.slice(0, 5);
+            if (move.length >= 2) propose(c, 'Test | PAMZ', { type: 'keywords', targeting: 'manual', groups: groupsOf(move, (x) => start(x.t.effBid)), budget: testBudget(move.map((x) => start(x.t.effBid))), pause: move.map((x) => ({ kind: 'target', id: x.t.keywordId || x.t.targetId, text: x.t.text })), m: sumM(move.map((x) => x.m)),
+              value: testBudget(move.map((x) => start(x.t.effBid))) * 14 / Math.max(0.1, start(move[0].t.effBid)) * cvrPrior(c.name) * campAov(c.name) * 0.5,
+              reason: `${quote(list.slice(0, lead).map((x) => x.t.text))} ${lead > 1 ? 'take' : 'takes'} ${fmtP(share).replace('.0%', '%')} of this campaign's spend and ${runsOut}, so ${short.length} keywords hardly get clicks. ${short.length > move.length ? `The ${move.length} most promising` : 'They'} move to a campaign with its own budget; what sells stays where it is.` });
+          }
+          // a keyword that sells within target in a campaign that can't get more budget because the rest is too expensive
+          if (c.m.acos > T1) {
+            const win = list.filter((x) => x.m.orders >= 5 && x.m.sales && x.m.acos <= T1 && x.m.spend < spend * 0.8 && !model.targets.some((y) => y !== x.t && y.state === 'enabled' && liveGroup(y.adGroupId) && y.campaignId !== c.id && nk(y.text) === nk(x.t.text) && nk(y.matchType) === nk(x.t.matchType))).sort((a, b) => b.m.sales - a.m.sales).slice(0, 5);
+            const kd = Math.max(1, P && P.kw ? daysIn(kwDays, addDays(P.kwEnd, -(S.planBidDays - 1)), P.kwEnd) : n); const m = win.length ? sumM(win.map((x) => x.m)) : null;
+            if (win.length) propose(c, 'Top | PAMZ', { type: 'top', targeting: 'manual', groups: groupsOf(win, (x) => r2(x.t.effBid)), budget: Math.max(5, Math.ceil(m.spend / kd * 1.5)), m, value: m.sales / kd * 14 * 0.3,
+              reason: `${quote(win.map((x) => x.t.text))} ${win.length > 1 ? 'sell' : 'sells'} at ${fmtP(m.acos)} ACOS, but ${runsOut} on keywords above target. With a budget of ${win.length > 1 ? 'their' : 'its'} own ${win.length > 1 ? 'they keep' : 'it keeps'} running all day. The old keyword${win.length > 1 ? 's stay' : ' stays'} on, so no sales are lost.` });
+          }
+        }
+
+        // -- products that share an ad group
+        const few = []; const best = []; let from = null;
+        // its own campaign is there, but advertises the same product under a SKU that is never shown (out of stock, or an old offer)
+        const asleep = (a, g, own, why, pause) => {
+          const og = model.adGroups.get(own.adGroupId); const oc = campById.get(own.campaignId); if (og.ads.some((x) => nameOf(x) === nameOf(a) && x.state !== 'archived')) return;
+          ideas.push({ c, o: { type: 'product', m: a.m, value: a.m.orders ? a.m.sales / bulkN * 14 * 0.3 : 0, reason: `${why} Its own campaign advertises ${nameOf(own)}, the same product under another SKU, and that one gets no impressions. Add ${nameOf(a)} there.` },
+            spec: { name: oc.name, campaignId: oc.id, targeting: /auto/i.test(oc.targetingType) ? 'auto' : 'manual', budget: oc.budget, groups: [{ adGroupId: og.id, name: og.name, products: [{ sku: a.sku, asin: a.asin }], items: [], negatives: [] }], pause: pause ? [{ kind: 'ad', id: a.adId, text: nameOf(a) }] : [] } });
+        };
+        c.adGroups.filter((g) => g.state === 'enabled').forEach((g) => {
+          const ads = g.ads.filter((a) => a.state === 'enabled'); if (ads.length < 2) return; const clicks = ads.reduce((a, x) => a + x.m.clicks, 0); const spend = ads.reduce((a, x) => a + x.m.spend, 0); if (clicks < 40 || bulkN < 7) return;
+          const top = ads.slice().sort((a, b) => b.m.spend - a.m.spend)[0];
+          ads.forEach((a) => {
+            if (!canShow(a)) return; const own = homeOf(a); if (own && (own.m.impressions || nameOf(own) === nameOf(a))) return; // it has its own ad group already: its bids decide there
+            if (a !== top && clicksOf(nameOf(a)) < 5 && a.m.clicks < clicks / ads.length * 0.25) {
+              if (own) { asleep(a, g, own, `${nameOf(a)} hardly shows here: ${nameOf(top)} takes ${fmtP(spend ? top.m.spend / spend : 0).replace('.0%', '%')} of the spend.`, true); return; }
+              few.push({ a, g }); from = from || { top, share: spend ? top.m.spend / spend : 0, n: ads.length };
+            } else if (full && c.m.acos > T1 && a.m.orders >= 5 && a.m.acos <= Math.min(T1, skuTarget(a.sku) / 100) && a.m.spend < spend * 0.8) {
+              if (own) asleep(a, g, own, `${nameOf(a)} sells at ${fmtP(a.m.acos)} ACOS, but ${runsOut} on products above target.`); else best.push({ a, g });
+            }
+          });
+        });
+        const bidIn = (g) => { const l = model.targets.filter((t) => t.adGroupId === g.id && t.state === 'enabled' && t.effBid).map((t) => t.effBid); const mid = l.length ? l.reduce((a, x) => a + x, 0) / l.length : g.defaultBid; return Math.min(mid || c.m.cpc || S.minBid, c.m.cpc ? c.m.cpc / 0.85 : Infinity); };
+        const groupFor = (x, bid) => ({ name: nameOf(x.a), products: [{ sku: x.a.sku, asin: x.a.asin }], bid, items: [], negatives: [] });
+        if (few.length) {
+          const l = [...new Map(few.map((x) => [nameOf(x.a), x])).values()].slice(0, 5); const bids = l.map((x) => start(bidIn(x.g)));
+          propose(c, 'Products | PAMZ', { type: 'products', targeting: 'auto', groups: l.map((x, i) => groupFor(x, bids[i])), budget: testBudget(bids), pause: few.filter((x) => l.some((y) => nameOf(y.a) === nameOf(x.a))).map((x) => ({ kind: 'ad', id: x.a.adId, text: nameOf(x.a) })), m: sumM(l.map((x) => x.a.m)),
+            value: testBudget(bids) * 14 / Math.max(0.1, bids[0]) * cvrPrior(c.name) * accountAov * 0.5,
+            reason: `${from.n} products share one ad group. ${nameOf(from.top)} takes ${fmtP(from.share).replace('.0%', '%')} of the spend and ${l.map((x) => nameOf(x.a)).join(', ')} hardly ${l.length > 1 ? 'show' : 'shows'}. An Auto campaign with an ad group for each product gives ${l.length > 1 ? 'them' : 'it'} a chance.` });
+        }
+        if (best.length) {
+          const l = [...new Map(best.map((x) => [nameOf(x.a), x])).values()].sort((a, b) => b.a.m.sales - a.a.m.sales).slice(0, 5); const m = sumM(l.map((x) => x.a.m));
+          propose(c, 'Top | PAMZ', { type: 'top', targeting: 'auto', groups: l.map((x) => groupFor(x, r2(clamp(bidIn(x.g), S.minBid, S.maxBid)))), budget: Math.max(5, Math.ceil(m.spend / bulkN * 1.5)), m, value: m.sales / bulkN * 14 * 0.3,
+            reason: `${l.map((x) => nameOf(x.a)).join(', ')} ${l.length > 1 ? 'sell' : 'sells'} at ${fmtP(m.acos)} ACOS, but ${runsOut} on products above target. With a budget of ${l.length > 1 ? 'their' : 'its'} own ${l.length > 1 ? 'they keep' : 'it keeps'} running all day. The old ad${l.length > 1 ? 's stay' : ' stays'} on, so no sales are lost.` });
+        }
+      });
+      // not everything at once: new budgets add at most a quarter to what the account spends a day
+      let extra = 0; const room = Math.max(20, daily * 0.25);
+      ideas.sort((a, b) => b.o.value - a.o.value).forEach(({ c, o, spec, poor }) => {
+        const nItems = spec.groups.reduce((a, g) => a + g.items.length, 0); const key = ['create', c.id, '', spec.name, spec.campaignId ? 'Items' : 'Daily Budget'].join('|');
+        const old = learned.last.get(key); const lost = poor || (old && old.r === 'worse'); const cost = spec.campaignId ? 0 : spec.budget; const later = !lost && extra > 0 && extra + cost > room; if (!later && !lost) extra += cost;
+        add(Object.assign(createBase(spec), { priority: lost ? 'low' : 'medium', selected: !later && !lost, later, campaignName: c.name, campaignId: c.id, create: o.type, m: o.m, impact: { type: 'growth', value: o.value },
+          reason: o.reason + (lost ? poor || ' The last campaign made from here did not sell, so this one is not ticked.' : later ? ' Kept for the next round: other new campaigns go first.' : ''), items: nItems }));
+        if (!later && !lost) spec.pause.forEach((x) => { const r = x.kind === 'target' && recs.find((y) => y.category === 'bid' && y.entityRef && (y.entityRef.keywordId || y.entityRef.targetId) === x.id); if (r) { r.selected = r.defaultSelected = false; r.later = true; r.reason += ' Not needed now: it moves to a campaign of its own.'; } });
+      });
+    }
+    // added by hand; what this bulk file already has is in Amazon by now
+    const inAmazon = (sp) => {
+      if (!sp.campaignId) return model.campaigns.some((c) => c.state !== 'archived' && nk(c.name) === nk(sp.name));
+      const c = campById.get(sp.campaignId); return !!c && (sp.groups || []).every((g) => {
+        const ag = g.adGroupId ? model.adGroups.get(g.adGroupId) : c.adGroups.find((x) => nk(x.name) === nk(g.name)); const ps = g.products || []; const is = g.items || [];
+        return !!ag && ps.length + is.length > 0 && ps.every((x) => ag.ads.some((a) => a.state !== 'archived' && (x.sku ? a.sku === x.sku : a.asin === x.asin)))
+          && is.every((x) => ag.targets.some((t) => t.state !== 'archived' && (isTarget(x) ? asinOf({ expression: t.expression }) === asinOf(x) : t.kind === 'keyword' && nk(t.keywordText) === nk(kwText(x.text)) && nk(t.matchType) === nk(x.match))));
+      });
+    };
+    (custom || []).filter((sp) => !inAmazon(sp)).forEach((spec) => { const r = add(Object.assign(createBase(spec), { priority: 'medium', selected: true, custom: spec.id, m: emptyM(), impact: { type: 'growth', value: 0 }, reason: spec.note || 'Added by hand.' })); r.key = `create|custom|${spec.id}||${r.field}`; });
+
     // ---- 8. Sponsored Brands (from the SB keyword / search term report)
     // Sponsored Brands keywords: from an SB keyword report if there is one, else from the Targeting report
     const tgSB = tg && tg.rows ? tg.rows.filter((r) => r.sb) : [];
@@ -1439,20 +1560,16 @@
       const g = goalOf(r); const v = r.category === 'harvest' ? r.m.sales * 14 / termDays * 0.25 : Math.max(0, r.impact.value || 0); // a search moved to its own keyword: about what a +25% bid brings
       r.stake = r2(r.cut > 0 ? r.cut * 14 * clamp(1 - (r.m.spend ? r.m.sales * g / r.m.spend : 0), 0.1, 1) : r.impact.type === 'growth' ? v * g : v);
     });
-    const ranked = recs.filter((r) => r.priority !== 'low' && !r.later && !r.isolation).sort((a, b) => b.stake - a.stake); const sumStake = ranked.reduce((a, r) => a + r.stake, 0); let run = 0;
+    const ranked = recs.filter((r) => r.priority !== 'low' && !r.later && !r.isolation && !r.custom).sort((a, b) => b.stake - a.stake); const sumStake = ranked.reduce((a, r) => a + r.stake, 0); let run = 0;
     ranked.forEach((r, i) => { r.priority = r.restore || (run < sumStake * 0.5 && i < Math.max(1, ranked.length * 0.25)) ? 'high' : run < sumStake * 0.9 ? 'medium' : 'low'; run += r.stake; });
     recs.forEach((r) => { if (r.later) r.priority = 'low'; else if (r.isolation) { const h = recs.find((x) => x.key === r.linked); if (h) { r.priority = h.priority; r.stake = 0; } } });
 
     // ---------------------------------------------- summaries
     const sevOrder = { high: 0, medium: 1, low: 2 };
-    recs.sort((a, b) => sevOrder[a.priority] - sevOrder[b.priority] || b.stake - a.stake || (b.impact.value || 0) - (a.impact.value || 0));
+    recs.sort((a, b) => !!b.custom - !!a.custom || sevOrder[a.priority] - sevOrder[b.priority] || b.stake - a.stake || (b.impact.value || 0) - (a.impact.value || 0));
 
     const termsTagged = terms.map((t) => {
-      const cpa = cpaFor(t.campaignName); let tag = 'Learning';
-      if (t.m.orders > 0) { const T1 = tOf(t.campaignName); tag = t.m.acos <= T1 ? 'Winner' : (t.m.acos <= T1 * 1.5 ? 'Profitable-ish' : 'Unprofitable'); }
-      else if (t.m.spend >= cpa && t.m.clicks >= S.negMinClicks) tag = 'Wasted';
-      else if (t.m.clicks >= 3) tag = 'Watch';
-      return Object.assign(t, { tag, isAsin: isAsin(t.term) });
+      return Object.assign(t, { tag: termTag(t.m, tOf(t.campaignName), cpaFor(t.campaignName), S.negMinClicks), isAsin: isAsin(t.term) });
     }).sort((a, b) => b.m.spend - a.m.spend);
     const wasted = termsTagged.filter((t) => t.m.orders === 0);
     const wastedSpend = r2(wasted.reduce((s, t) => s + t.m.spend, 0));
@@ -1496,7 +1613,7 @@
       { label: 'Account structure', score: structScore, weight: 15 },
     ];
 
-    const insights = buildInsights({ total, T, S, campaigns, wastedSpend, stTotal, termsTagged, products, recs: planRecs || recs, manualShare, days, model });
+    const insights = buildInsights({ account: sbRes ? derive(addM(addM(emptyM(), total), sbRes.total)) : total, total, T, S, campaigns, wastedSpend, stTotal, termsTagged, products, recs: planRecs || recs, manualShare, days, model });
     if (sbRes) insights.push(...sbRes.insights);
 
     return {
@@ -1680,9 +1797,8 @@
     const sbDays = clamp(dataDays || days, 1, Math.max(days, 1)); // days with Sponsored Brands data
     const kd = kwDays || sbDays; // days the keyword history really covers
     keywords.forEach((k) => {
-      if (!k.m.spend) return; const cpa = cpaOf(k.campaignName);
       const e = (k.targetId && kwIdx.get('#' + k.targetId)) || kwIdx.get(`${lc(k.campaignName)}||${lc(k.keyword)}||${lc(k.matchType)}`) || kwIdx.get(`${lc(k.campaignName)}||${lc(k.keyword)}||-`);
-      if (e) matched++;
+      if (e) { matched++; k.bid = e.bid; k.state = e.state; } if (!k.m.spend) return; const cpa = cpaOf(k.campaignName);
       if (e && e.state !== 'enabled') return;
       if (off(e ? campIdx.get('#' + e.campaignId) : campIdx.get(lc(k.campaignName))) || off(e ? agIdx.get('#' + e.adGroupId) : agIdx.get(`${lc(k.campaignName)}||${lc(k.adGroupName)}`))) return;
       // own dates and waiting time per keyword, as for Sponsored Products
@@ -1758,6 +1874,21 @@
       else push(Object.assign(base, { current: null, proposed: 'Negative Exact', unit: '', field: 'Match Type', infoOnly: true, selected: false, action: 'Add SB negative (manual)', reason: base.reason + ' Add it in Amazon Ads: the campaign is not in the bulk file\'s Sponsored Brands sheet.' }));
     });
 
+    // SB searches that sell and are not an Exact keyword yet: add them to the ad group they sold in. A new SB campaign
+    // needs a logo, headline and landing page, so nothing is created around them.
+    const sbKws = ents.filter((e) => e.entity === 'Keyword' && e.state !== 'archived');
+    termList.forEach((t) => {
+      const m = t.m; const goal = tOf(t.campaignName); if (m.orders < S.harvestMinOrders || m.acos > goal * S.harvestMaxAcosMultiple || isAsin(t.term) || !fits(t.term, 10)) return;
+      const c = (t.campaignId && campIdx.get('#' + t.campaignId)) || campIdx.get(lc(t.campaignName)); if (!c || off(c)) return;
+      const mine = sbKws.filter((k) => k.campaignId === c.campaignId); const groups = [...new Set(mine.map((k) => k.adGroupId))];
+      const g = (t.adGroupId && agIdx.get('#' + t.adGroupId)) || agIdx.get(`${lc(t.campaignName)}||${lc(t.adGroupName)}`); const gid = g ? g.adGroupId : groups.length === 1 ? groups[0] : null;
+      const like = mine.find((k) => k.adGroupId === gid); if (!like || off(g) || mine.length >= 100) return; // only where keywords already run: product targets can't share an ad group with them
+      if (mine.some((k) => /exact/i.test(k.matchType) && kwText(lc(k.keywordText)) === kwText(t.term))) return;
+      const ideal = m.sales / m.orders * estCvr(m) * aimOf(t.campaignName); const bid = r2(clamp(Math.min(ideal, m.acos > goal ? m.cpc : m.cpc * 1.3), Math.max(0.1, S.minBid), S.maxBid));
+      push({ category: 'sbKeyword', priority: 'medium', campaignName: t.campaignName, adGroupName: t.adGroupName, campaignId: c.campaignId, adGroupId: gid, sbSheet: like.sheet, target: t.term, targetType: 'SB exact keyword', current: null, proposed: bid, unit: '$', field: 'Bid', action: 'Add as SB Exact keyword',
+        reason: `${cnt(m.orders)} orders, ${fmt$(m.sales)} sales at ${fmtP(m.acos)} ACOS in Sponsored Brands, but it is no keyword of its own yet. As an Exact keyword in the same ad group it gets its own bid.`, impact: { type: 'growth', value: m.sales * 14 / sbDays * 0.25 }, m });
+    });
+
     // Insights
     const insights = [];
     const tm = total.m;
@@ -1768,7 +1899,15 @@
     const sbWaste = keywords.filter((k) => !k.m.orders).reduce((s, k) => s + k.m.spend, 0);
     if (tm.spend && sbWaste / tm.spend > 0.2) insights.push({ kind: 'warning', title: `${fmtP(sbWaste / tm.spend)} of Sponsored Brands spend had no orders`, text: `${fmt$(sbWaste)} went to SB keywords with no orders.` });
 
-    return { aimOf, recent, dataDays: sbDays, total: total.m, ntbOrders: total.x.ntbOrders, ntbSales: total.x.ntbSales, ntbPct: total.ntbPct, tosIS: total.tosIS, dpv: total.x.dpv,
+    // the same shape as Sponsored Products, so both share the pages
+    const bulkCamps = new Map(ents.filter((e) => e.entity === 'Campaign').map((e) => [e.campaignId, e]));
+    campaigns.forEach((c) => {
+      const e = campIdx.get(lc(c.name)); const b = e && bulkCamps.get(e.campaignId); const raw = (b && b.raw) || {}; const budget = num(raw.Budget);
+      Object.assign(c, { sb: true, id: e ? e.campaignId : '', state: b ? b.state : '', budget: /lifetime/i.test(raw['Budget Type']) ? 0 : budget, avgDaily: c.m.spend / sbDays, target: tOf(c.name), recCount: recs.filter((r) => r.campaignName === c.name).length }); c.util = c.budget ? c.avgDaily / c.budget : 0;
+    });
+    termList.forEach((t) => Object.assign(t, { sb: true, targetings: [], isAsin: isAsin(t.term), tag: termTag(t.m, tOf(t.campaignName), sbAov * tOf(t.campaignName), S.negMinClicks) }));
+
+    return { aimOf, recent, dataDays: sbDays, daily: dailySeries(rows), total: total.m, ntbOrders: total.x.ntbOrders, ntbSales: total.x.ntbSales, ntbPct: total.ntbPct, tosIS: total.tosIS, dpv: total.x.dpv,
       campaigns, keywords, terms: termList, hasTerms: termList.length > 0, days, start: sb.startDate, end: sb.endDate, matched, bulkEntities: ents.length,
       recCount: recs.length, insights, scaled: rows.some((r) => r.scaled) };
   }
@@ -1778,11 +1917,11 @@
     const t = (c) => c.target || T; const worth = (c) => c.m.sales * t(c) - c.m.spend;
     return campaigns.filter((c) => c.m.orders >= 3 && c.m.acos <= t(c)).sort((x, y) => worth(y) - worth(x))[0] || null;
   }
-  function buildInsights({ total, T, S, campaigns, wastedSpend, stTotal, termsTagged, products, recs, manualShare, days }) {
+  function buildInsights({ account, total, T, S, campaigns, wastedSpend, stTotal, termsTagged, products, recs, manualShare, days }) {
     const out = [];
-    const a = total.acos;
+    const a = account.acos; // Sponsored Products and Sponsored Brands together
     out.push({ kind: a <= T ? 'good' : (a <= T * 1.4 ? 'warning' : 'critical'), title: `Account ACOS ${fmtP(a)} against a ${S.targetAcos}% target`,
-      text: `${fmt$(total.spend)} ad spend produced ${fmt$(total.sales)} in sales (${total.roas.toFixed(2)}x ROAS) over ${days} days.` });
+      text: `${fmt$(account.spend)} ad spend produced ${fmt$(account.sales)} in sales (${account.roas.toFixed(2)}x ROAS) over ${days} days.` });
     const planned = (c, f) => recs.filter((r) => r.campaignName === c.name && r.selected && f(r)).length; const isBid = (r) => r.category === 'bid' && r.field === 'Bid'; const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
     const best = topCampaign(campaigns, T);
     if (best) { const up = planned(best, (r) => isBid(r) && r.proposed > r.current); const bud = planned(best, (r) => r.category === 'budget' && r.proposed > r.current);
@@ -1803,6 +1942,72 @@
   // ---------------------------------------------------------------- bulk output
   const STANDARD_HEADERS = ['Product', 'Entity', 'Operation', 'Campaign ID', 'Ad Group ID', 'Portfolio ID', 'Ad ID', 'Keyword ID', 'Product Targeting ID', 'Campaign Name', 'Ad Group Name', 'Campaign Name (Informational only)', 'Ad Group Name (Informational only)', 'Portfolio Name (Informational only)', 'Start Date', 'End Date', 'Targeting Type', 'State', 'Campaign State (Informational only)', 'Ad Group State (Informational only)', 'Daily Budget', 'SKU', 'ASIN (Informational only)', 'Eligibility Status (Informational only)', 'Reason for Ineligibility (Informational only)', 'Ad Group Default Bid', 'Ad Group Default Bid (Informational only)', 'Bid', 'Keyword Text', 'Native Language Keyword', 'Native Language Locale', 'Match Type', 'Bidding Strategy', 'Placement', 'Percentage', 'Product Targeting Expression', 'Resolved Product Targeting Expression (Informational only)', 'Audience ID', 'Shopper Cohort Percentage', 'Shopper Cohort Type', 'Segment Name (Informational only)', 'Sites', 'Off-Amazon ad serving', 'Video Asset ID', 'Video Headline', 'Video Description', 'Video Optimized Text', 'Impressions', 'Clicks', 'Click-through Rate', 'Spend', 'Sales', 'Orders', 'Units', 'Conversion Rate', 'ACOS', 'CPC', 'ROAS'];
   const METRIC_COLS = /^(impressions|clicks|click-through rate|spend|sales|orders|units|conversion rate|acos|cpc|roas)$/i;
+
+  // ---------------------------------------------------------------- new campaigns
+  // A spec is one thing to create: { name, campaignId ('' = new campaign), targeting: manual | auto, budget, strategy: down | updown | fixed, portfolioId,
+  //   groups: [{ adGroupId ('' = new ad group), name, bid, products: [{sku, asin}], items: [{text, match, bid, expression}], negatives: [text] }], pause: [{kind: target | ad, id, text}] }
+  const asinOf = (x) => { const t = String(x.expression || x.text || '').trim(); const m = t.match(/^asin(?:-expanded)?="?([a-z0-9]{10})"?$/i); return m ? m[1].toUpperCase() : isAsin(t.toLowerCase()) ? t.toUpperCase() : ''; };
+  const isTarget = (x) => !!x.expression || !!asinOf(x);
+  /** Ad groups as Amazon wants them: keywords and product targets never share one. */
+  function specGroups(spec) {
+    const out = [];
+    (spec.groups || []).forEach((g) => {
+      const kw = (g.items || []).filter((x) => !isTarget(x)); const tg = (g.items || []).filter(isTarget);
+      if (g.adGroupId || !kw.length || !tg.length) { out.push(g); return; }
+      out.push(Object.assign({}, g, { items: kw })); out.push(Object.assign({}, g, { name: `${g.name} | ASIN`.slice(0, 255), items: tg }));
+    });
+    return out;
+  }
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  function specText(spec) {
+    const gs = specGroups(spec); const n = (f) => gs.reduce((a, g) => a + (g[f] || []).length, 0); const kw = gs.reduce((a, g) => a + (g.items || []).filter((x) => !isTarget(x)).length, 0); const tg = n('items') - kw; const fresh = gs.filter((g) => !g.adGroupId).length;
+    const ps = new Set(gs.flatMap((g) => (g.products || []).map((x) => x.sku || x.asin))).size;
+    return [fresh && plural(fresh, 'ad group'), ps && plural(ps, 'product'), kw && plural(kw, 'keyword'), tg && plural(tg, 'product target'), n('negatives') && plural(n('negatives'), 'negative')].filter(Boolean).join(', ');
+  }
+  /** The plan row of a spec. New campaigns carry their daily budget as the value that can be edited. */
+  function createBase(spec) {
+    const inOld = !!spec.campaignId; const newGroup = (spec.groups || []).some((g) => !g.adGroupId); const has = (f) => (spec.groups || []).some((g) => (g[f] || []).length);
+    const what = !inOld ? 'New campaign' : newGroup ? 'New ad group' : has('products') && !has('items') ? 'Products' : 'Keywords';
+    return { category: 'create', campaignName: spec.name, campaignId: spec.campaignId || '', adGroupName: '', target: spec.name, targetType: what, current: null,
+      proposed: inOld ? specText(spec) : +spec.budget, unit: inOld ? '' : '$', field: inOld ? 'Items' : 'Daily Budget',
+      action: !inOld ? `Create ${/auto/i.test(spec.targeting) ? 'Auto' : 'manual'} campaign` : newGroup ? 'Create ad group' : has('products') && !has('items') ? 'Add products' : 'Add keywords', spec };
+  }
+  /** What Amazon would reject, in plain words. others = names of campaigns created in the same file. */
+  function checkSpec(spec, model, others = []) {
+    const out = []; const say = (m) => { if (!out.includes(m)) out.push(m); }; const name = String(spec.name || '').trim(); const auto = /auto/i.test(spec.targeting); const old = spec.campaignId ? model.campaigns.find((c) => c.id === spec.campaignId) : null;
+    const badName = (x) => /[^\p{L}\p{M}\p{N}\s\-$"'&()*+,./:;=?@\\[\]_`~{}|]/u.test(x);
+    if (!spec.campaignId) {
+      if (!name) say('Give the campaign a name.'); else if (name.length > 128) say('The campaign name can have at most 128 characters.'); else if (badName(name)) say('The campaign name has a character Amazon does not accept (for example % # ! < >).');
+      if (name && (model.campaigns.some((c) => nk(c.name) === nk(name)) || others.some((x) => nk(x) === nk(name)))) say('A campaign with this name already exists. Amazon needs a new name.');
+      if (!(+spec.budget >= 1)) say('The daily budget must be at least 1.');
+    } else if (!old) say('This campaign is not in the bulk file.');
+    const groups = spec.groups || []; if (!groups.length) say('Add an ad group.'); const seen = new Set();
+    groups.forEach((g) => {
+      const ag = g.adGroupId ? model.adGroups.get(g.adGroupId) : null; const items = g.items || []; const products = g.products || [];
+      if (!g.adGroupId) {
+        const n = String(g.name || '').trim(); if (!n) say('Give the ad group a name.'); else if (n.length > 255 || badName(n)) say('The ad group name is too long or has a character Amazon does not accept.');
+        if (seen.has(nk(n)) || (old && old.adGroups.some((x) => nk(x.name) === nk(n)))) say(`This campaign already has an ad group "${n}".`); seen.add(nk(n));
+        if (!products.length) say('Pick at least one product.');
+        if (!auto && !items.length) say('Add at least one keyword or ASIN.');
+      } else if (!products.length && !items.length && !(g.negatives || []).length) say('Pick a product or add a keyword.');
+      if (auto && items.length) { say('An Auto campaign finds its searches itself: it takes no keywords.'); return; }
+      if (auto || items.some((x) => !(+x.bid > 0))) { if (!(+g.bid >= 0.02) && !(g.adGroupId && !items.length)) say('Set a bid of at least 0.02.'); }
+      if (items.some((x) => x.bid && !(+x.bid >= 0.02 && +x.bid <= 1000))) say('Bids must be between 0.02 and 1,000.');
+      const have = ag ? model.targets.filter((t) => t.adGroupId === ag.id && t.state !== 'archived') : [];
+      if (have.length && items.length) { const kw = have.some((t) => t.kind === 'keyword'); if (items.some((x) => isTarget(x) === kw)) say(kw ? 'This ad group has keywords: ASINs need an ad group of their own.' : 'This ad group has product targets: keywords need an ad group of their own.'); }
+      if (ag && items.length && items.some(isTarget) && items.some((x) => !isTarget(x))) say('Keywords and ASINs can\'t share an ad group: add them one after the other.');
+      const dup = new Set();
+      items.forEach((x) => {
+        const t = isTarget(x) ? asinOf(x) || x.expression : kwText(x.text); const k = `${nk(t)}|${isTarget(x) ? '' : nk(x.match)}`; if (!t) { say(`"${x.text}" is not a keyword.`); return; }
+        if (!isTarget(x) && (t.length > 80 || t.split(/\s+/).length > 10)) say(`"${t.slice(0, 40)}…" is too long: at most 10 words and 80 characters.`);
+        if (dup.has(k)) say(`"${t}" is in the list twice.`); dup.add(k);
+        if (have.some((y) => (isTarget(x) ? y.kind !== 'keyword' && (asinOf({ expression: y.expression }) || y.expression) === t : y.kind === 'keyword' && nk(y.keywordText) === nk(t) && nk(y.matchType) === nk(x.match)))) say(`"${t}" is already in this ad group.`);
+      });
+      (g.negatives || []).forEach((x) => { const t = kwText(x); if (!t || t.length > 80 || t.split(/\s+/).length > 10) say(`"${String(x).slice(0, 40)}" can't be a negative: at most 10 words and 80 characters.`); });
+      if (ag) products.forEach((x) => { if (ag.ads.some((a) => a.state !== 'archived' && (x.sku ? a.sku === x.sku : a.asin === x.asin))) say(`${x.sku || x.asin} is already in this ad group.`); });
+    });
+    return out;
+  }
 
   const HARVEST_SUFFIX = 'Exact | PAMZ';
   const isHarvestCampaign = (name) => /\| exact \| pamz( \d+)?$/i.test(String(name || '').trim());
@@ -1859,6 +2064,7 @@
     const harvest = selectedRecs.filter((r) => r.category === 'harvest');
     const groups = new Map();
     harvest.forEach((r) => { const k = `${r.adGroupId}|${isAsin(r.target) ? 'asin' : 'kw'}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); });
+    const portfolioOf = (id) => { const c = result._model.campaigns.find((x) => x.id === id); return (c && c.row && c.row.portfolioId) || ''; };
     const homes = new Map(); let nC = 0; let nG = 0; const written = new Set();
     groups.forEach((list) => {
       const src = list[0]; const asin = isAsin(src.target); const hk = nk(src.campaignName);
@@ -1867,7 +2073,7 @@
         if (h.campaign) h.id = h.campaign.id;
         else {
           h.id = `PAMZ-C${++nC}-${today}`;
-          const c = blank(); Object.assign(c, { Entity: ent('Campaign'), Operation: V.create, 'Campaign ID': h.id, 'Campaign Name': h.name, 'Start Date': today, 'Targeting Type': V.manual, State: 'enabled', 'Daily Budget': S.harvestBudget, 'Bidding Strategy': V.downOnly }); rows.push(c);
+          const c = blank(); Object.assign(c, { Entity: ent('Campaign'), Operation: V.create, 'Campaign ID': h.id, 'Campaign Name': h.name, 'Portfolio ID': portfolioOf(src.campaignId), 'Start Date': today, 'Targeting Type': V.manual, State: 'enabled', 'Daily Budget': S.harvestBudget, 'Bidding Strategy': V.downOnly }); rows.push(c);
         }
       }
       const home = homes.get(hk);
@@ -1887,8 +2093,43 @@
         const wk = `${agid}|${nk(r.target)}`; if (written.has(wk)) return; written.add(wk);
         const k = blank();
         if (asin) Object.assign(k, { Entity: ent('Product Targeting'), Operation: V.create, 'Campaign ID': home.id, 'Ad Group ID': agid, State: 'enabled', Bid: num(r.proposed), 'Product Targeting Expression': `asin="${r.target.toUpperCase()}"` });
-        else Object.assign(k, { Entity: ent('Keyword'), Operation: V.create, 'Campaign ID': home.id, 'Ad Group ID': agid, State: 'enabled', Bid: num(r.proposed), 'Keyword Text': r.target, 'Match Type': V.exact });
+        else Object.assign(k, { Entity: ent('Keyword'), Operation: V.create, 'Campaign ID': home.id, 'Ad Group ID': agid, State: 'enabled', Bid: num(r.proposed), 'Keyword Text': kwText(r.target), 'Match Type': V.exact });
         rows.push(k);
+      });
+    });
+
+    // New campaigns, ad groups, products and keywords from the plan's own suggestions and the ones people add
+    const only = new Map(); // update row -> the field it changes
+    const match = { exact: V.exact, phrase: pick('SponsoredProductsCreateKeywordMatch_types', 'phrase', 'Phrase'), broad: pick('SponsoredProductsCreateKeywordMatch_types', 'broad', 'Broad') };
+    const strategies = { down: V.downOnly, updown: pick('SponsoredProductsCreateCampaignBidding_strategys', 'Dynamic bids - up and down', 'Dynamic bids - up and down'), fixed: pick('SponsoredProductsCreateCampaignBidding_strategys', 'Fixed bid', 'Fixed bid') };
+    selectedRecs.filter((r) => r.category === 'create' && r.spec).forEach((r) => {
+      const sp = r.spec; const auto = /auto/i.test(sp.targeting); let cid = sp.campaignId; const old = cid ? result._model.campaigns.find((c) => c.id === cid) : null;
+      if (!cid) {
+        cid = `PAMZ-C${++nC}-${today}`; const c = blank();
+        Object.assign(c, { Entity: ent('Campaign'), Operation: V.create, 'Campaign ID': cid, 'Campaign Name': String(sp.name).trim(), 'Portfolio ID': sp.portfolioId || '', 'Start Date': today, 'Targeting Type': auto ? pick('SponsoredProductsCreateCampaignTargeting_types', 'auto', 'Auto') : V.manual, State: 'enabled', 'Daily Budget': num(r.proposed) || +sp.budget, 'Bidding Strategy': strategies[sp.strategy] || V.downOnly }); rows.push(c);
+      }
+      const names = new Set(old ? old.adGroups.map((g) => nk(g.name)) : []);
+      specGroups(sp).forEach((g) => {
+        let gid = g.adGroupId; const items = g.items || []; const ids = { 'Campaign ID': cid };
+        if (!gid) {
+          gid = `PAMZ-AG${++nG}-${today}`; let name = String(g.name).trim(); for (let i = 2; names.has(nk(name)); i++) name = `${String(g.name).trim().slice(0, 250)} ${i}`; names.add(nk(name));
+          const bids = items.map((x) => +x.bid).filter((x) => x > 0); const o = blank();
+          Object.assign(o, ids, { Entity: ent('Ad Group'), Operation: V.create, 'Ad Group ID': gid, 'Ad Group Name': name, State: 'enabled', 'Ad Group Default Bid': r2(+g.bid || bids.reduce((a, x) => a + x, 0) / Math.max(1, bids.length)) }); rows.push(o);
+        }
+        ids['Ad Group ID'] = gid;
+        (g.products || []).forEach((x) => { const a = blank(); Object.assign(a, ids, { Entity: ent('Product Ad'), Operation: V.create, State: 'enabled', SKU: x.sku }); if (!x.sku && has('ASIN')) a.ASIN = x.asin; rows.push(a); });
+        items.forEach((x) => {
+          const o = blank(); const bid = r2(+x.bid || +g.bid);
+          if (isTarget(x)) Object.assign(o, ids, { Entity: ent('Product Targeting'), Operation: V.create, State: 'enabled', Bid: bid, 'Product Targeting Expression': x.expression || `asin="${asinOf(x)}"` });
+          else Object.assign(o, ids, { Entity: ent('Keyword'), Operation: V.create, State: 'enabled', Bid: bid, 'Keyword Text': kwText(x.text), 'Match Type': match[String(x.match || 'exact').toLowerCase()] || V.exact });
+          rows.push(o);
+        });
+        (g.negatives || []).forEach((x) => { const o = blank(); Object.assign(o, ids, { Entity: ent('Negative Keyword'), Operation: V.create, State: 'enabled', 'Keyword Text': kwText(x), 'Match Type': V.negExact }); rows.push(o); });
+      });
+      // what moved out is paused where it was
+      (sp.pause || []).forEach((x) => {
+        const e = x.kind === 'ad' ? result._model.ads.find((a) => a.adId === x.id) : result._model.targets.find((t) => (t.keywordId || t.targetId) === x.id);
+        if (!e || !e.raw || e.state !== 'enabled') return; const o = fromRaw(e); o.State = 'paused'; only.set(o, 'State'); rows.push(o);
       });
     });
 
@@ -1900,7 +2141,7 @@
       const key = `${r.campaignId}|${r.adGroupId}|${r.target}|${r.proposed}`; if (seenNeg.has(key)) return; seenNeg.add(key);
       const o = blank();
       if (/asin/i.test(r.proposed)) Object.assign(o, { Entity: ent('Negative Product Targeting'), Operation: V.create, 'Campaign ID': r.campaignId, 'Ad Group ID': r.adGroupId, State: 'enabled', 'Product Targeting Expression': `asin="${r.target.toUpperCase()}"` });
-      else Object.assign(o, { Entity: ent('Negative Keyword'), Operation: V.create, 'Campaign ID': r.campaignId, 'Ad Group ID': r.adGroupId, State: 'enabled', 'Keyword Text': r.target, 'Match Type': /phrase/i.test(r.proposed) ? V.negPhrase : V.negExact });
+      else Object.assign(o, { Entity: ent('Negative Keyword'), Operation: V.create, 'Campaign ID': r.campaignId, 'Ad Group ID': r.adGroupId, State: 'enabled', 'Keyword Text': kwText(r.target), 'Match Type': /phrase/i.test(r.proposed) ? V.negPhrase : V.negExact });
       rows.push(o);
     });
 
@@ -1915,14 +2156,14 @@
       else if (r.field === 'Percentage') o.Percentage = num(r.proposed);
       else if (r.field === 'Daily Budget') o['Daily Budget'] = num(r.proposed);
       else if (r.field === 'Bidding Strategy') o['Bidding Strategy'] = /down only/i.test(r.proposed) ? V.downOnly : r.proposed;
-      rows.push(o);
+      only.set(o, r.field); rows.push(o);
     });
     // Merge multiple updates to the same entity (e.g. budget + strategy on one campaign)
     const merged = []; const idx = new Map();
     rows.forEach((o) => {
       if (o.Operation !== V.update) { merged.push(o); return; }
       const k = [canonEntity(o.Entity), o['Campaign ID'], o['Ad Group ID'], o['Ad ID'], o['Keyword ID'], o['Product Targeting ID'], o.Placement].join('|');
-      if (idx.has(k)) { const prev = idx.get(k); ['Bid', 'State', 'Percentage', 'Daily Budget', 'Bidding Strategy'].forEach((f) => { if (o[f] !== '' && o[f] !== prev[f]) prev[f] = o[f]; }); }
+      if (idx.has(k)) { const f = only.get(o); idx.get(k)[f] = o[f]; } // each row changes one field: the others still hold the old values
       else { idx.set(k, o); merged.push(o); }
     });
 
@@ -1938,9 +2179,15 @@
         if (!r.sbSheet || !sbHeaders[r.sbSheet]) return;
         const k = `${r.campaignId}|${r.adGroupId}|${r.target}`; if (sbSeen.has(k)) return; sbSeen.add(k);
         const sh = sheetOf(r.sbSheet); const o = {}; sh.headers.map(toStd).forEach((h) => { o[h] = ''; });
-        Object.assign(o, { Product: 'Sponsored Brands', Entity: 'Negative Keyword', Operation: sbCreate, 'Campaign ID': r.campaignId, State: 'enabled', 'Keyword Text': r.target, 'Match Type': V.negExact });
+        Object.assign(o, { Product: 'Sponsored Brands', Entity: 'Negative Keyword', Operation: sbCreate, 'Campaign ID': r.campaignId, State: 'enabled', 'Keyword Text': kwText(r.target), 'Match Type': V.negExact });
         if (sh.headers.map(toStd).includes('Ad Group ID') && r.adGroupId) o['Ad Group ID'] = r.adGroupId;
         sh.rows.push(o); return;
+      }
+      if (r.category === 'sbKeyword') {
+        if (!r.sbSheet || !sbHeaders[r.sbSheet]) return; const k = `kw|${r.campaignId}|${r.adGroupId}|${r.target}`; if (sbSeen.has(k)) return; sbSeen.add(k);
+        const sh = sheetOf(r.sbSheet); const o = {}; const hs = sh.headers.map(toStd); hs.forEach((h) => { o[h] = ''; });
+        Object.assign(o, { Product: 'Sponsored Brands', Entity: 'Keyword', Operation: sbCreate, 'Campaign ID': r.campaignId, State: 'enabled', Bid: num(r.proposed), 'Keyword Text': kwText(r.target), 'Match Type': 'exact' });
+        if (hs.includes('Ad Group ID') && r.adGroupId) o['Ad Group ID'] = r.adGroupId; sh.rows.push(o); return;
       }
       const e = r.entityRef; if (!e || !e.raw || !sbHeaders[e.sheet]) return;
       const sh = sheetOf(e.sheet); const o = {};
@@ -1975,5 +2222,5 @@
     return wb;
   }
 
-  return { DEFAULT_SETTINGS, topCampaign, readBook, parseWorkbook, analyze, buildBulkRows, bulkWorkbook, combineReports, combineSbKeywords, fileDates, planInputs, settingLine, granularityOf, reportSummary, checkBulkFile, dailySeries, ngrams, derive, emptyM, addM, isAsin, fmt$, fmtP, toDateStr, addDays, daysBetween };
+  return { DEFAULT_SETTINGS, topCampaign, readBook, parseWorkbook, analyze, checkSpec, createRow: createBase, specText, specGroups, kwText, isTarget, asinOf, buildBulkRows, bulkWorkbook, combineReports, combineSbKeywords, fileDates, planInputs, settingLine, granularityOf, reportSummary, checkBulkFile, dailySeries, ngrams, derive, emptyM, addM, isAsin, fmt$, fmtP, toDateStr, addDays, daysBetween };
 });

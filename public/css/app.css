@@ -494,3 +494,17 @@ tr.is-done td { opacity: .62; } tr.is-done td:first-child { opacity: 1; }
 .tgt-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid var(--border); } .tgt-row:last-child { border-bottom: 0; }
 .tgt-row > span:first-child { min-width: 0; font-size: 13px; } .tgt-row small { display: block; } .tgt-row .trunc { display: block; max-width: 100%; }
 .tgt-row .with-unit { flex: none; width: 104px; position: relative; } .tgt-row .with-unit .input { width: 100%; padding-right: 28px; } .tgt-row .with-unit span { position: absolute; right: 11px; top: 50%; transform: translateY(-50%); color: var(--text-3); font-size: 12.5px; }
+
+/* create form and the contents of "create" rows */
+.mini-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 99px; background: var(--surface-3); font-size: 12px; font-weight: 600; color: var(--text); margin: 3px 4px 0 0; max-width: 100%; }
+.mini-chip i { font-style: normal; font-weight: 500; color: var(--text-3); } .mini-chip button { border: 0; background: none; padding: 0; cursor: pointer; color: var(--text-3); font-size: 11px; }
+.spec { margin-top: 6px; font-size: 12.5px; } .spec summary { cursor: pointer; color: var(--brand); font-weight: 600; } .spec-g { padding: 8px 0; border-top: 1px solid var(--border); margin-top: 8px; }
+.spec-bad { display: flex; gap: 6px; align-items: center; margin-top: 6px; color: var(--crit-ink); font-weight: 600; font-size: 12.5px; } .spec-bad svg { width: 14px; height: 14px; flex: none; }
+#crForm .field { margin-bottom: 14px; } .cr-grid { gap: 0 16px; grid-template-columns: 1fr 1fr; } .cr-wide { grid-column: 1 / -1; }
+.cr-group { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px 6px; margin-bottom: 14px; } .cr-h { display: flex; align-items: center; margin-bottom: 10px; }
+.cr-add { display: flex; gap: 8px; align-items: flex-start; margin-top: 8px; } .cr-add .select { width: 120px; flex: none; } .cr-add input[type=number] { width: 90px; flex: none; } .cr-add textarea, .cr-add input[list] { flex: 1; } textarea.input { resize: vertical; font-family: inherit; }
+.cr-items td { padding: 6px 8px 6px 0; } .cr-items td:nth-child(2) { width: 130px; } .cr-items td:nth-child(3) { width: 100px; } .cr-items td:last-child { width: 24px; }
+.cr-neg { margin-bottom: 12px; font-size: 13px; } .cr-neg summary { cursor: pointer; font-weight: 600; color: var(--text-2); margin-bottom: 6px; } .cr-neg textarea { width: 100%; }
+.cr-check { display: flex !important; gap: 8px; align-items: center; font-weight: 500 !important; } .chips { display: flex; flex-wrap: wrap; gap: 6px; } .modal-f .spacer { flex: 1; }
+@media (max-width: 640px) { .cr-grid { grid-template-columns: 1fr; } .cr-add { flex-wrap: wrap; } .cr-add textarea, .cr-add input[list] { flex: 1 1 100%; } }
+.modal:has(#crForm) { width: min(860px, 100%); }

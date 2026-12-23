@@ -262,6 +262,7 @@ app.post('/api/clients/:cid/periods', adminOnly, wrap(async (req, res) => {
   const p = { id: newId(), label: String(b.label || '').slice(0, 80), start: b.start || '', end: b.end || '', uploadedAt: new Date().toISOString(), uploadedBy: req.user.u,
     files: b.files || {}, bulk: b.bulk, st: b.st || null, summary: b.summary || null, decisions: {}, ai: null };
   await fsp.mkdir(periodDir(req.params.cid), { recursive: true });
+  p.custom = await openDrafts(req.params.cid);
   await lockPeriods(req.params.cid, async () => { await writePeriod(req.params.cid, p); await updateIndex(req.params.cid, p); });
   // the period's reports also go into the client's report history
   await lock(req.params.cid, async () => {
@@ -271,6 +272,14 @@ app.post('/api/clients/:cid/periods', adminOnly, wrap(async (req, res) => {
   });
   res.json(meta(p));
 }));
+/** Campaigns and ads someone added to the last plan and that are not marked done yet: they move along to the next bulk file. */
+async function openDrafts(cid) {
+  let files = []; try { files = (await fsp.readdir(periodDir(cid))).filter((x) => x.endsWith('.json.gz')); } catch { return []; }
+  let index = {}; try { index = JSON.parse(await fsp.readFile(path.join(periodDir(cid), 'index.json'), 'utf8')); } catch { /* read below */ }
+  const at = (f) => String((index[f.replace('.json.gz', '')] || {}).uploadedAt || ''); const last = files.sort((a, b) => at(b).localeCompare(at(a)))[0];
+  const o = last && await readPeriod(cid, last.replace('.json.gz', '')).catch(() => null); if (!o || !Array.isArray(o.custom)) return [];
+  const done = Object.keys(o.done || {}); return o.custom.filter((x) => x && !done.some((k) => k.startsWith(`create|custom|${x.id}|`)));
+}
 /** Uploads marked done before each change was stored in full: rebuild what it was from its key and that bulk file. */
 function describeChange(p, k, v) {
   const id = (k.match(/\|#([^|]*)$/) || [])[1] || ''; const parts = k.replace(/\|#[^|]*$/, '').split('|'); const field = parts.pop(); const [y, cid, gid] = parts; const t = parts.slice(3).join('|');
@@ -348,7 +357,7 @@ app.patch('/api/clients/:cid/periods/:pid', adminOnly, wrap(async (req, res) => 
   if (!validId(req.params.cid) || !validId(req.params.pid)) throw notFound();
   await lockPeriods(req.params.cid, async () => {
     const p = await readPeriod(req.params.cid, req.params.pid).catch(() => { throw notFound(); });
-    ['decisions', 'ai', 'label', 'summary', 'notes', 'applied', 'done', 'batches', 'pending'].forEach((k) => { if (req.body[k] !== undefined) p[k] = req.body[k]; });
+    ['decisions', 'ai', 'label', 'summary', 'notes', 'applied', 'done', 'batches', 'pending', 'custom'].forEach((k) => { if (req.body[k] !== undefined) p[k] = req.body[k]; });
     await writePeriod(req.params.cid, p); await updateIndex(req.params.cid, p);
   });
   res.json({ ok: true });
@@ -498,8 +507,8 @@ app.post('/api/ai', adminOnly, wrap(async (req, res) => {
   if (!OPENAI_API_KEY) throw Object.assign(new Error('OPENAI_API_KEY is not configured on the server'), { status: 400 });
   const { context, mode } = req.body || {};
   const sys = mode === 'client'
-    ? 'You are a senior Amazon PPC strategist at PrimeAMZ, an Amazon advertising agency. Write a polished executive summary, for the brand owner, of this Amazon Ads review (Sponsored Products, plus Sponsored Brands when that data is present). Plain, confident business English. Structure: a 2-sentence headline, then "What happened" (3-5 bullets with numbers; use weeklyTimeline to describe the direction of travel over recent weeks when it has 3 or more weeks), "What we are changing" (3-5 bullets tied to the action plan), and "What to expect next cycle" (2 bullets). Use only numbers from the data. Format: the headline as a plain paragraph, then each section title on its own line as "## Title" with bullets under it and a blank line between sections; short sentences, bold nothing. No tables, no emojis, under 300 words. A null value means the report has no data on it: leave it out. Never use the word "client": write "your account" or the brand name.'
-    : 'You are a senior Amazon PPC strategist. Review the account data and give the account manager a sharp internal diagnosis: the 5 most important problems or opportunities, ranked, each with the specific evidence from the data and the concrete action to take in Amazon Ads. Use weeklyTimeline to separate lasting trends from one-off weeks, and say where the analysis window looks too short or has missing days to trust a change. Cover Sponsored Brands (new-to-brand share, top-of-search share, keyword ACOS) when present. Flag any recommendation in the action plan you would NOT apply, and why. Use only numbers from the data. A null value means the report has no data on it: never call it zero. Format: a numbered list with a blank line between the points. Each point is a bold title of at most 8 words, then on a new line one or two short sentences with the evidence, then on a new line "**Action:**" and what to do. Bold nothing else. Under 350 words. Never use the word "client": write "the account" or the brand name.';
+    ? 'You are a senior Amazon PPC strategist at PrimeAMZ, an Amazon advertising agency. Write a polished executive summary, for the brand owner, of this Amazon Ads review. totals covers all ads together; byAdType splits it into Sponsored Products and Sponsored Brands when there is data for both. Plain, confident business English. Structure: a 2-sentence headline, then "What happened" (3-5 bullets with numbers; use weeklyTimeline to describe the direction of travel over recent weeks when it has 3 or more weeks), "What we are changing" (3-5 bullets tied to the action plan), and "What to expect next cycle" (2 bullets). Use only numbers from the data. Format: the headline as a plain paragraph, then each section title on its own line as "## Title" with bullets under it and a blank line between sections; short sentences, bold nothing. No tables, no emojis, under 300 words. A null value means the report has no data on it: leave it out. Never use the word "client": write "your account" or the brand name.'
+    : 'You are a senior Amazon PPC strategist. Review the account data and give the account manager a sharp internal diagnosis: the 5 most important problems or opportunities, ranked, each with the specific evidence from the data and the concrete action to take in Amazon Ads. Use weeklyTimeline to separate lasting trends from one-off weeks, and say where the analysis window looks too short or has missing days to trust a change. totals covers all ads together, byAdType splits it. Cover Sponsored Brands (new-to-brand share, top-of-search share, keyword ACOS) when present. Flag any recommendation in the action plan you would NOT apply, and why. Use only numbers from the data. A null value means the report has no data on it: never call it zero. Format: a numbered list with a blank line between the points. Each point is a bold title of at most 8 words, then on a new line one or two short sentences with the evidence, then on a new line "**Action:**" and what to do. Bold nothing else. Under 350 words. Never use the word "client": write "the account" or the brand name.';
   const r = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${OPENAI_API_KEY}` },
