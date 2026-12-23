@@ -244,13 +244,16 @@
   const winLabel = () => { if (!S.result || S.result.window.mode !== 'window') return ''; const w = S.result.window; return w.custom ? `${fmtDate(w.start)} – ${fmtDateY(w.end)} · ${w.days} days` : `Last ${w.days} days · ${fmtDate(w.start)} – ${fmtDateY(w.end)}`; };
   const winWords = (w) => (w.custom ? `the ${w.days} selected days` : `the last ${w.days} days`);
 
-  /** Settings saved before the statistical rules kept the old defaults: let those fall back to the new ones. */
+  /** Settings saved with an earlier version of the rules kept its defaults: let those fall back to the new ones. */
   function rulesV2(s) {
-    if (s.rulesVersion >= 2) return s;
+    if (s.rulesVersion >= 3) return s;
     const o = Object.assign({}, s);
-    if (o.negMinClicks === 6) delete o.negMinClicks;
-    if (o.harvestMinOrders === 1) delete o.harvestMinOrders;
-    delete o.negCpaMultiple;
+    if (!(s.rulesVersion >= 2)) {
+      if (o.negMinClicks === 6) delete o.negMinClicks;
+      if (o.harvestMinOrders === 1) delete o.harvestMinOrders;
+      delete o.negCpaMultiple;
+    }
+    if (o.maxBidDown === 35) delete o.maxBidDown; // before ACOS went down in steps
     return o;
   }
   const isoDay = (x) => { const d = new Date(x); return isNaN(d) ? '' : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
@@ -737,7 +740,7 @@
     const pd = periodDates(S.period);
     return {
       brand: S.client.name, period: { start: r.period.start, end: r.period.end, days: r.period.days }, currency: CUR, targetAcosPct: r.settings.targetAcos,
-      planBasis: S.plan.plan ? { resultsUpTo: S.plan.plan.spEnd || S.plan.plan.kwEnd || null, waitingForData: S.plan.plan.waiting.length, earlierChanges: [...planOutcomes().values()].reduce((a, o) => { a[o.r] = (a[o.r] || 0) + 1; return a; }, {}) } : null,
+      planBasis: S.plan.plan ? { resultsUpTo: S.plan.plan.spEnd || S.plan.plan.kwEnd || null, waitingForData: S.plan.plan.waiting.length, acosSteps: S.plan.plan.step && S.plan.plan.step.aim > S.plan.plan.step.goal + 0.001 ? { nowPct: isFinite(S.plan.plan.step.now) ? +(S.plan.plan.step.now * 100).toFixed(1) : null, thisRoundAimsForPct: +(S.plan.plan.step.aim * 100).toFixed(1), targetPct: +(S.plan.plan.step.goal * 100).toFixed(1), note: 'On purpose the plan lowers ACOS in steps so the ads keep selling. Do not advise going straight to the target.' } : null, almostStopped: (S.plan.plan.stops || []).slice(0, 5).map((x) => x.campaign), cutsOnHold: (S.plan.plan.holds || []).slice(0, 5).map((x) => x.campaign), earlierChanges: [...planOutcomes().values()].reduce((a, o) => { a[o.r] = (a[o.r] || 0) + 1; return a; }, {}) } : null,
       analysisWindow: r.window.mode === 'window' ? { start: r.window.start, end: r.window.end, custom: !!r.window.custom, days: r.window.days, coveredDays: r.window.coveredDays, reports: r.window.reports, note: 'Search-term, target and campaign numbers are for these dates.', placementAndProductDates: { start: pd.start || null, end: pd.end || null, note: 'Placement and product numbers come from the bulk file and cover these dates instead: never compare them with the campaign totals above.' } } : 'upload period',
       totals: sm(r.total), comparedWith: compareBase() ? { label: compareBase().label, ...sm(E.derive(Object.assign(E.emptyM(), compareBase().m))) } : null, healthScore: r.health,
       weeklyTimeline: { note: 'Rows with kind "week" are calendar weeks, days = days with data. Rows with kind "summary" are one total for the dates given, not split by week: they continue the timeline.', sponsoredProducts: weekly('sp').slice(-16).map((w) => ({ from: w.start, to: w.end, kind: w.kind, days: w.days, ...sm(w.m) })), sponsoredBrands: weekly('sb').slice(-16).map((w) => ({ from: w.start, to: w.end, kind: w.kind, days: w.days, ...sm(w.m) })) },
@@ -770,7 +773,7 @@
     const d = r.current ? (r.proposed - r.current) / r.current : null;
     return `<span class="chg">${r.current !== null && r.current !== undefined ? `<span class="from num">${fmtv(r.current)}</span> →` : '<span class="muted small">new</span>'} ${editable ? `<input class="num ${r.proposed !== r.original ? 'edited' : ''}" type="number" step="${r.unit === '$' ? '0.01' : '1'}" min="0" value="${r.proposed}" data-edit="${r.id}" aria-label="New value">${r.unit === '%' ? '%' : ''}` : `<b class="num">${fmtv(r.proposed)}</b>`}</span>${d !== null && isFinite(d) && r.current ? ` <span class="pct ${d > 0 ? 'up' : 'down'}">${d > 0 ? '+' : ''}${(r.unit === '%' ? (r.proposed - r.current) + ' pts' : (d * 100).toFixed(0) + '%')}</span>` : ''}`;
   }
-  const prioTag = (p) => `<span class="tag ${p === 'high' ? 'crit' : p === 'medium' ? 'warn' : 'neutral'}">${p === 'high' ? icon('up') : ''}${p[0].toUpperCase() + p.slice(1)}</span>`;
+  const prioTag = (p, x) => `<span ${x && x.stake > 0 ? `title="Worth about ${money(x.stake, 0)} per 14 days" ` : ''}class="tag ${p === 'high' ? 'crit' : p === 'medium' ? 'warn' : 'neutral'}">${p === 'high' ? icon('up') : ''}${p[0].toUpperCase() + p.slice(1)}</span>`;
   function vActions() {
     const r = S.plan; const all = r.recs; const wait = r.plan.waiting;
     const nDone = all.filter((x) => x.done).length;
@@ -791,7 +794,7 @@
     ].filter(Boolean);
     const rowHtml = (x) => `<tr class="${x.done ? 'is-done' : x.selected ? '' : 'sel-off'}">
       ${admin ? `<td>${x.done ? `<span class="done-tick" title="Applied in Amazon">${icon('check')}</span>` : x.infoOnly ? '' : `<input type="checkbox" class="cb" data-sel="${x.id}" ${x.selected ? 'checked' : ''} aria-label="Apply">`}</td>` : ''}
-      <td>${prioTag(x.priority)}</td>
+      <td>${prioTag(x.priority, x)}</td>
       <td><span class="tag brand">${icon(CATS[x.category].icon)}${x.isolation ? 'Harvest pair' : CATS[x.category].label}</span><div class="small muted" style="margin-top:4px;max-width:150px">${esc(x.action)}</div></td>
       <td class="name"><span class="trunc" style="max-width:200px" title="${esc(x.campaignName)}">${esc(x.campaignName)}</span>${x.adGroupName && x.adGroupName !== x.campaignName ? `<small class="trunc" style="max-width:200px">${esc(x.adGroupName)}</small>` : ''}</td>
       <td class="wrap"><b style="color:var(--text);font-size:13px">${esc(x.target)}</b> <span class="small muted">· ${esc(x.targetType)}</span>${x.isolation ? ' <span class="tag neutral" title="Applied only together with the harvest of the same term">paired with harvest</span>' : ''}${x.done ? ` <span class="tag good">Done ${new Date(x.done.at).toLocaleDateString([], { month: 'short', day: 'numeric' })}${x.done.v !== undefined && x.done.v !== null && x.unit && x.done.v !== x.proposed ? ` · applied ${x.unit === '$' ? money(+x.done.v) : x.done.v + '%'}` : ''}</span>${admin ? ` <button class="linkish" data-undo-one="${esc(x.key)}">undo</button>` : ''}` : ''}<div style="margin-top:3px">${esc(x.reason)}</div></td>
@@ -805,7 +808,7 @@
     </div>
     <div class="toolbar">
       ${nDone || wait.length ? `<div class="seg">${[['open', 'Open'], nDone && ['done', 'Done'], wait.length && ['wait', 'Waiting'], nDone && ['all', 'All']].filter(Boolean).map(([k, l]) => `<button class="${S.ui.done === k ? 'on' : ''}" data-done-tab="${k}" ${k === 'wait' ? 'title="Changed recently: the new value needs some results before it is changed again"' : ''}>${l}<span class="c">${k === 'open' ? all.length - nDone : k === 'done' ? nDone : k === 'wait' ? wait.length : all.length}</span></button>`).join('')}</div>` : ''}
-      ${onWait ? '' : `<div class="seg">${['all', 'high', 'medium', 'low'].map((p) => `<button class="${S.ui.prio === p ? 'on' : ''}" data-prio="${p}">${p === 'all' ? 'All priorities' : p[0].toUpperCase() + p.slice(1)}<span class="c">${p === 'all' ? inState.length : inState.filter((x) => x.priority === p).length}</span></button>`).join('')}</div>
+      ${onWait ? '' : `<div class="seg">${['all', 'high', 'medium', 'low'].map((p) => `<button class="${S.ui.prio === p ? 'on' : ''}" data-prio="${p}" title="${{ all: '', high: 'The few changes that make up about half of the effect', medium: 'The next 40% of the effect', low: 'Small effect, not sure enough yet, or kept for a later round' }[p]}">${p === 'all' ? 'All priorities' : p[0].toUpperCase() + p.slice(1)}<span class="c">${p === 'all' ? inState.length : inState.filter((x) => x.priority === p).length}</span></button>`).join('')}</div>
       <div class="search">${icon('terms')}<input class="input" id="recQ" placeholder="Search target, campaign…" value="${esc(S.ui.q)}"></div>`}
       ${admin && S.ui.done !== 'done' && !onWait ? `<label class="small" style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" class="cb" id="selOnly" ${S.ui.selOnly ? 'checked' : ''}> Selected only</label>` : ''}
       <span class="spacer"></span>
@@ -849,8 +852,8 @@
   const uploadDay = (p) => new Date(p.uploadedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
   function planBasis() {
     const r = S.plan; const p = r.plan; const end = p.spEnd || p.kwEnd || r.period.end; const w = r.window; const set = r.settings;
-    const detail = `Negatives and new keywords: search terms of the last ${set.planDays} days (${w.coveredDays || r.period.days} days with reports). Bids: results since their last change when there are enough, else the last ${set.planBidDays} or ${set.planDays} days. ${p.left ? `The newest ${p.left} days are left out because Amazon is still adding their sales. ` : ''}Placements, products and current values: the bulk file. The date menu on other pages does not change this plan.`;
-    return `<div class="basis" title="${esc(detail)}">${icon('calendar')}<span><b>Plan for the bulk file of ${esc(uploadDay(S.period))}</b><span class="basis-note">${end ? `results up to ${fmtDateY(end)}` : ''}${p.left ? ` · newest ${p.left} day${p.left === 1 ? '' : 's'} left out` : ''}</span></span></div>`;
+    const detail = `Negatives and new keywords: search terms of the last ${set.planDays} days (${w.coveredDays || r.period.days} days with reports). Bids: results since their last change when there are enough, else the last ${set.planBidDays} or ${set.planDays} days. ${p.left ? `The newest ${p.left} days are left out because Amazon is still adding their sales. ` : ''}Placements, products and current values: the bulk file. The date menu on other pages does not change this plan.${p.step && p.step.aim > p.step.goal + 0.001 ? ` ACOS comes down in steps toward ${pct(p.step.goal, 0)}, so the ads keep selling.` : ''}`;
+    return `<div class="basis" title="${esc(detail)}">${icon('calendar')}<span><b>Plan for the bulk file of ${esc(uploadDay(S.period))}</b><span class="basis-note">${end ? `results up to ${fmtDateY(end)}` : ''}${p.left ? ` · newest ${p.left} day${p.left === 1 ? '' : 's'} left out` : ''}${p.step && p.step.aim > p.step.goal + 0.001 && isFinite(p.step.now) ? ` · this round: ACOS ${pct(p.step.now, 0)} → <b>${pct(p.step.aim, 0)}</b>` : ''}</span></span></div>`;
   }
   /** Is this plan still safe to apply? Old bulk file, not the latest one, or reports that stop long before it. */
   function planNotices() {
@@ -861,6 +864,11 @@
     if (age >= 8) out.push(box(`<b>This bulk file is ${age} days old.</b> Upload a new one first, so changes start from today's bids.`));
     const sp = historyRange('sp'); const up = isoDay(p.uploadedAt); const gap = sp ? E.daysBetween(sp.end, up) - 1 : 0;
     if (sp && gap > 14 && !(p.bulk.embeddedST && p.bulk.embeddedST.length)) out.push(box(`<b>The newest search term report ends ${fmtDateY(sp.end)}.</b> Add a newer one for up-to-date negatives and new keywords.`));
+    const names = (l) => { const t = l.slice(0, 3).map((x) => `"${esc(x.campaign)}"`).join(', '); return l.length > 3 ? `${t} and ${l.length - 3} more` : t; };
+    const pl = S.plan.plan; const back = (pl.stops || []).filter((x) => x.restores); const other = (pl.stops || []).filter((x) => !x.restores);
+    if (back.length) out.push(box(`<b>Almost stopped after bid cuts: ${names(back)}.</b> The "Restore bid" changes below bring part of the bids back.`));
+    if (other.length) out.push(box(`<b>Almost stopped: ${names(other)}.</b> No low bid explains it. Check stock, the Buy Box and the budget.`));
+    if ((pl.holds || []).length) out.push(box(`<b>Bid cuts on hold: ${names(pl.holds)}.</b> Spend and sales fell, but ACOS did not. Look at price, reviews and the product page instead.`));
     return out.join('');
   }
   const waitTable = (list) => table('wait', [
@@ -1501,8 +1509,10 @@
   // ------------------------------------------------------------ SETTINGS
   const SETTING_FIELDS = [
     ['targetAcos', 'Target ACOS', '%', 'The ACOS every rule optimises toward.'],
+    ['targetStep', 'Step per round', '%', 'How far ACOS is brought down at a time. At 100% ACOS, 10% aims for 90% first, then lower, until the target. A higher number is faster but costs more sales.'],
+    ['roundCut', 'Most spend cut per round', '%', 'While a campaign is above target, at most this part of its spend is cut within 7 days. The rest waits for the next round.'],
     ['minBid', 'Minimum bid', '$', 'Bids never go below this.'], ['maxBid', 'Maximum bid', '$', 'Bids never go above this.'],
-    ['maxBidUp', 'Max bid increase per cycle', '%', 'Caps each raise. Adjusts by up to 40% as the plan learns whether raises pay off.'], ['maxBidDown', 'Max bid decrease per cycle', '%', 'Caps each cut. Adjusts in the same way.'],
+    ['maxBidUp', 'Max bid increase per cycle', '%', 'Caps each raise. Adjusts by up to 40% as the plan learns whether raises pay off.'], ['maxBidDown', 'Max bid decrease per cycle', '%', 'Caps each cut. Gets smaller when the plan learns that cuts cost sales, never larger.'],
     ['waitDays', 'Wait after a change', 'days', 'A changed bid is left alone until it has 10 clicks, at most this long.'], ['settleDays', 'Newest days left out', 'days', 'Amazon adds sales to the last days for a while, so they look worse than they are. Needs daily reports.'],
     ['negMinClicks', 'Negative: minimum clicks', '', 'Never negate a search term on fewer clicks than this.'],
     ['negConfidence', 'Negative: confidence', '%', 'How sure the data must be that a term converts below break-even (for target ACOS at its own cost per click) before it is negated. 80% ≈ spend of 1.6x one allowed sale with no order; 90% ≈ 2.3x.'],
@@ -1566,7 +1576,7 @@
     $$('#setSave, [data-save-settings]').forEach((b) => b.addEventListener('click', async () => {
       const s = Object.assign({}, S.client.settings || {});
       SETTING_FIELDS.forEach(([k]) => { const v = parseFloat($('#set_' + k).value); if (isFinite(v)) s[k] = v; });
-      s.brandTerms = $('#setBrand').value; s.rulesVersion = 2; delete s.negCpaMultiple;
+      s.brandTerms = $('#setBrand').value; s.rulesVersion = 3; delete s.negCpaMultiple;
       [['ct', 'campaignTargets'], ['pm', 'productMargins']].forEach(([a, k]) => { const o = Object.assign({}, s[k]); $$(`[data-${a}]`).forEach((el) => { const v = parseFloat(el.value); if (v > 0) o[el.dataset[a]] = v; else delete o[el.dataset[a]]; }); s[k] = o; });
       try {
         const c = await api('PUT', `/api/clients/${S.client.id}`, { name: $('#setName').value, settings: s });
