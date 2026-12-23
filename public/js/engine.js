@@ -503,6 +503,27 @@
   const termKey = (r) => [r.campaignName, r.adGroupName, r.term].map((x) => String(x || '').toLowerCase().replace(/\s+/g, ' ').trim()).join('|');
   const rowKey = (r) => [r.campaignName, r.adGroupName, r.targeting, r.matchType, r.term].map((x) => String(x || '').toLowerCase().trim()).join('|');
   /**
+   * A campaign or ad group renamed between two reports has a different name in each: give all its rows the
+   * latest one, by ID, so overlapping days are recognised. Old reports without IDs follow through the name
+   * they share with a report that has them (unless two campaigns used that name).
+   */
+  function unifyNames(reports) {
+    const order = reports.slice().sort((a, b) => String(a.end).localeCompare(String(b.end)) || String(a.uploadedAt || '').localeCompare(String(b.uploadedAt || '')));
+    const names = { c: new Map(), g: new Map() }; const ids = { c: new Map(), g: new Map() }; let renamed = false;
+    const see = (t, id, name, key) => {
+      if (!id || !name) return;
+      if (names[t].has(id) && names[t].get(id) !== name) renamed = true;
+      names[t].set(id, name); const had = ids[t].get(key); ids[t].set(key, had === undefined || had === id ? id : null);
+    };
+    order.forEach((rep) => (rep.rows || []).forEach((r) => { see('c', r.campaignId, r.campaignName, nk(r.campaignName)); see('g', r.adGroupId, r.adGroupName, `${r.campaignId}|${nk(r.adGroupName)}`); }));
+    if (!renamed) return reports;
+    return reports.map((rep) => Object.assign({}, rep, { rows: (rep.rows || []).map((r) => {
+      const cid = r.campaignId || ids.c.get(nk(r.campaignName)); const gid = r.adGroupId || ids.g.get(`${cid}|${nk(r.adGroupName)}`);
+      const cn = names.c.get(cid) || r.campaignName; const gn = names.g.get(gid) || r.adGroupName;
+      return cn === r.campaignName && gn === r.adGroupName ? r : Object.assign({}, r, { campaignName: cn, adGroupName: gn });
+    }) }));
+  }
+  /**
    * Merge report rows from several uploads into one set for [from, to], counting every day once.
    *  1. Each day belongs to exactly one report: reports with daily rows first, then shorter reports (finer
    *     detail), then the newest upload (a re-uploaded report replaces the old one).
@@ -513,24 +534,29 @@
    * returns {rows, coveredDays, reports, days, used: [{id, days}]}
    */
   function combineReports(reports, from, to) {
-    const list = reports.filter((r) => r.start && r.end).map((r) => Object.assign({}, r, { g: r.granularity || granularityOf(r.rows || []), span: daysBetween(r.start, r.end), noTgt: !(r.rows || []).some((x) => x.targeting) }));
+    const list = unifyNames(reports.filter((r) => r.start && r.end)).map((r) => Object.assign({}, r, { g: r.granularity || granularityOf(r.rows || []), span: daysBetween(r.start, r.end), noTgt: !(r.rows || []).some((x) => x.targeting) }));
     list.sort((a, b) => ((a.g === 'daily' ? 0 : 1) - (b.g === 'daily' ? 0 : 1)) || (a.g === 'daily' ? 0 : a.span - b.span) || String(b.uploadedAt || '').localeCompare(String(a.uploadedAt || '')));
     const owner = new Map();
     list.forEach((rep, i) => { for (let d = rep.start; d <= rep.end; d = addDays(d, 1)) if (!owner.has(d)) owner.set(d, i); });
     const rowSpan = (r, rep) => { const a = r.date || rep.start; const b = r.endDate || r.date || rep.end; return [a, b, Math.max(1, daysBetween(a, b))]; };
-    // every row by search, to subtract from overlapping summary rows of other reports
-    const pieces = new Map();
-    const multi = list.some((rep) => rep.g !== 'daily' || (rep.rows || []).some((r) => !oneDay(r)));
-    if (multi && list.length > 1) list.forEach((rep, i) => (rep.rows || []).forEach((r) => { const k = rowKey(r); if (!pieces.has(k)) pieces.set(k, []); const [a, b, n] = rowSpan(r, rep); pieces.get(k).push({ a, b, n, m: r.m, i }); }));
-    // Old reports name the keyword / target, the new combined report does not, so their rows cannot be
-    // matched one to one. Across the two formats the overlap is taken out per search term instead,
-    // shared over an old report's targeting rows in proportion to their numbers.
+    // Every row by search, to subtract from overlapping summary rows of other reports. Old reports name the
+    // keyword / target, the new combined report does not, so their rows cannot be matched one to one: across
+    // the two formats the overlap is taken out per search term instead.
+    const pieces = new Map(); const byTerm = new Map();
+    const multi = list.length > 1 && list.some((rep) => rep.g !== 'daily' || (rep.rows || []).some((r) => !oneDay(r)));
     const mixed = list.some((x) => x.noTgt) && list.some((x) => !x.noTgt);
-    const byTerm = new Map(); const termTot = new Map();
-    if (multi && mixed) list.forEach((rep, i) => (rep.rows || []).forEach((r) => {
-      const k = termKey(r); if (!byTerm.has(k)) byTerm.set(k, []); const [a, b, n] = rowSpan(r, rep); byTerm.get(k).push({ a, b, n, m: r.m, i });
-      if (!rep.noTgt) { const tk = i + '|' + k; if (!termTot.has(tk)) termTot.set(tk, {}); const o = termTot.get(tk); Object.keys(r.m).forEach((key) => { o[key] = (o[key] || 0) + (r.m[key] || 0); }); }
-    }));
+    const file = (map, k, x) => { if (!map.has(k)) map.set(k, []); map.get(k).push(x); };
+    if (multi) list.forEach((rep, i) => (rep.rows || []).forEach((r) => { const [a, b, n] = rowSpan(r, rep); const x = { a, b, n, m: r.m, i, r }; file(pieces, rowKey(r), x); if (mixed) file(byTerm, termKey(r), x); }));
+    const same = (x, y) => ['campaignId', 'adGroupId', 'targetId'].every((k) => !x[k] || !y[k] || x[k] === y[k]);
+    /** Take out of m (row r of report i, dates a-b) what the reports owning its other days say about the same search. */
+    const subtract = (m, r, i, a, b, rows, otherFormat) => rows.forEach((p) => {
+      if (p.i === i || (mixed && list[p.i].noTgt !== list[i].noTgt) !== otherFormat || p.b < a || p.a > b || !same(p.r, r)) return;
+      let ov = 0; for (let d = p.a > a ? p.a : a; d <= (p.b < b ? p.b : b); d = addDays(d, 1)) if (owner.get(d) === p.i) ov++;
+      if (!ov) return;
+      // several rows of this report can be the same search: each gives up its share, not the whole amount
+      const peers = rows.filter((q) => q.i === i && q.b >= p.a && q.a <= p.b && same(p.r, q.r));
+      Object.keys(m).forEach((key) => { const tot = peers.reduce((x, q) => x + (q.m[key] || 0), 0); if (tot) m[key] -= (p.m[key] || 0) * ov / p.n * (r.m[key] || 0) / tot; });
+    });
     const out = []; const used = []; let coveredDays = 0;
     list.forEach((rep, i) => {
       const inWin = []; for (let d = rep.start > from ? rep.start : from; d <= (rep.end < to ? rep.end : to); d = addDays(d, 1)) if (owner.get(d) === i) inWin.push(d);
@@ -547,18 +573,8 @@
         let base = r;
         if (own < n) { // other reports own some of this row's days: take their numbers for this search out
           const m = Object.assign({}, r.m);
-          (pieces.get(rowKey(r)) || []).forEach((p) => {
-            if (p.i === i || p.b < a || p.a > b) return;
-            let ov = 0; for (let d = p.a > a ? p.a : a; d <= (p.b < b ? p.b : b); d = addDays(d, 1)) if (owner.get(d) === p.i) ov++;
-            if (ov) Object.keys(m).forEach((key) => { m[key] -= (p.m[key] || 0) * ov / p.n; });
-          });
-          if (mixed) (byTerm.get(termKey(r)) || []).forEach((p) => {
-            if (p.i === i || list[p.i].noTgt === rep.noTgt || p.b < a || p.a > b) return;
-            let ov = 0; for (let d = p.a > a ? p.a : a; d <= (p.b < b ? p.b : b); d = addDays(d, 1)) if (owner.get(d) === p.i) ov++;
-            if (!ov) return;
-            const tot = rep.noTgt ? null : termTot.get(i + '|' + termKey(r));
-            Object.keys(m).forEach((key) => { const share = tot ? (tot[key] ? (r.m[key] || 0) / tot[key] : 0) : 1; m[key] -= (p.m[key] || 0) * ov / p.n * share; });
-          });
+          subtract(m, r, i, a, b, pieces.get(rowKey(r)) || [], false);
+          if (mixed) subtract(m, r, i, a, b, byTerm.get(termKey(r)) || [], true);
           Object.keys(m).forEach((key) => { m[key] = Math.max(0, m[key]); });
           base = Object.assign({}, r, { m });
           if (r.x) { base.x = {}; Object.keys(r.x).forEach((key) => { base.x[key] = r.x[key] * own / n; }); }
@@ -595,7 +611,22 @@
     return { daily, granularity: granularityOf(rows), total: { impressions: total.impressions, clicks: total.clicks, spend: total.spend, sales: total.sales, orders: total.orders, units: total.units } };
   }
 
-  const fmt$ = (n) => '$' + (Math.round(n * 100) / 100).toFixed(2);
+  /** Dates in the name Amazon gives a bulk file (bulk-…-20261201-20261214-….xlsx), or null. */
+  function fileDates(name) {
+    const m = String(name || '').match(/(?:^|\D)(20\d{6})-(20\d{6})(?=\D|$)/); if (!m) return null;
+    const [a, b] = [m[1], m[2]].map((x) => `${x.slice(0, 4)}-${x.slice(4, 6)}-${x.slice(6)}`);
+    const real = (d) => { const t = new Date(d + 'T00:00:00Z'); return !isNaN(t) && t.toISOString().slice(0, 10) === d; };
+    return real(a) && real(b) && a <= b && daysBetween(a, b) <= 100 ? [a, b] : null;
+  }
+
+  // money in reasons and insights, in the account's own currency (set at the start of each analysis)
+  let moneyFmt = null;
+  function setCurrency(c) {
+    const make = (x) => new Intl.NumberFormat('en-US', { style: 'currency', currency: x, minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    try { moneyFmt = make(c || 'USD'); } catch { moneyFmt = make('USD'); }
+  }
+  setCurrency('USD');
+  const fmt$ = (n) => moneyFmt.format(Math.round(n * 100) / 100);
   const fmtP = (n) => (isFinite(n) ? (n * 100).toFixed(1) + '%' : '∞');
 
   /**
@@ -605,9 +636,12 @@
    *        built from the report history for a rolling window (7/14/30/60/90 days)
    *  sb  – Sponsored Brands report rows for the same dates ({rows, startDate, endDate})
    *  sbKw – Sponsored Brands keyword history from combineSbKeywords ({rows, coveredDays})
+   *  period – {start, end} of the bulk file, used when there is no search term report (optional)
+   *  currency – ISO code for the amounts in the explanations (default: the report's, else USD)
    *  window – {days, coveredDays, reports, bulkDays} describing the window (optional)
    */
-  function analyze({ bulk, st, sb, sbKw: sbKwHistory, tg, window: win, settings: userSettings = {} }) {
+  function analyze({ bulk, st, sb, sbKw: sbKwHistory, tg, window: win, period, currency, settings: userSettings = {} }) {
+    setCurrency(currency || (st && st.currency));
     const S = Object.assign({}, DEFAULT_SETTINGS, userSettings);
     const T = S.targetAcos / 100;
     // files saved before entity names were normalised still say "Ad group" (CA template)
@@ -626,8 +660,12 @@
     const stRows = syncIds(st ? st.rows : (bulk.embeddedST || []));
     const useWin = !!(st && st.source === 'library');
     const stSource = st ? (useWin ? 'library' : 'report') : (bulk.embeddedST ? 'bulk' : 'none');
-    const periodStart = st ? st.startDate : ''; const periodEnd = st ? st.endDate : '';
+    const periodStart = st ? st.startDate : (period && period.start) || ''; const periodEnd = st ? st.endDate : (period && period.end) || '';
     const days = periodStart && periodEnd ? daysBetween(periodStart, periodEnd) : S.periodDays;
+    // Averages per day use the days that have data, not the length of the window: 7 days of reports in a
+    // 30-day window are 7 days of spend. Campaign metrics come from the bulk file outside a window.
+    const covered = (x) => (x ? clamp(x, 1, Math.max(days, 1)) : Math.max(days, 1));
+    const campDays = covered(useWin && win && win.coveredDays); const termDays = useWin ? campDays : covered(st && st.coveredDays);
     const wl = win && win.custom ? `${days} selected days` : `last ${days} days`;
 
     // Rolling window: campaign and target metrics come from the report history, not the bulk file
@@ -701,6 +739,12 @@
     const campNegSet = new Set(model.negatives.filter((n) => n.entity === 'Campaign Negative Keyword').map((n) => `${n.campaignId}|${n.keywordText.toLowerCase()}`));
     const isNegated = (cid, gid, text) => negSet.has(`${cid}|${gid}|${text}`) || negSet.has(`${cid}||${text}`) || campNegSet.has(`${cid}|${text}`) || negSet.has(`${cid}|${gid}|asin="${text}"`);
 
+    // Changes are only suggested where ads run: searches from paused or archived campaigns and ad groups (or
+    // ones that are not in the bulk file) still count in the totals and in what is known about a search.
+    const adGroupLive = (id) => { const g = model.adGroups.get(id); return !!g && g.state === 'enabled'; };
+    const isLive = (t) => { const c = campById.get(t.campaignId); return !!c && c.state === 'enabled' && adGroupLive(t.adGroupId); };
+    decisionTerms.forEach((t) => { t.live = isLive(t); });
+
     // What a negative would really switch off in its ad group: searches are pooled with their singular / plural
     // twins, and keywords the ad group bids on itself are never negated (their bid is adjusted instead).
     const twins = new Map(); // ad group | singular form -> pooled metrics
@@ -716,7 +760,7 @@
     // Needs harvestMinOrders orders (default 2). One-order terms are listed, unticked, as candidates:
     // one sale is not enough evidence to move a search into its own campaign and block it in the source.
     decisionTerms.forEach((t) => {
-      if (t.m.orders < 1) return;
+      if (t.m.orders < 1 || !t.live) return;
       if (t.m.acos > T * S.harvestMaxAcosMultiple) return;
       const asin = isAsin(t.term);
       if (asin && ownAsins.has(t.term)) return; // own product pages: keep them in the auto campaign
@@ -768,7 +812,7 @@
     // Statistical test, not a flat click count: how sure are we the term converts below the rate
     // needed for target ACOS at its own CPC? (Poisson, conversion needed = CPC / (AOV x target ACOS))
     decisionTerms.forEach((t) => {
-      if (t.m.orders > 1 || t.m.clicks < S.negMinClicks) return;
+      if (t.m.orders > 1 || t.m.clicks < S.negMinClicks || !t.live) return;
       const conf = belowBreakEven(t.m, t.campaignName);
       const need = S.negConfidence / 100;
       if (t.m.orders === 0 ? conf < need : conf < Math.max(0.95, need)) return;
@@ -787,22 +831,24 @@
         current: null, proposed: asin ? 'Negative ASIN' : 'Negative Exact', unit: '', field: 'Match Type',
         action: asin ? 'Add negative ASIN target' : 'Add negative exact keyword',
         reason: `${cnt(t.m.clicks)} clicks, ${fmt$(t.m.spend)} spent, ${t.m.orders ? '1 order' : 'no orders'}${useWin ? ` in the ${wl}` : ''}. At ${fmt$(t.m.cpc)} a click it needs ${fmtP(Math.min(0.95, t.m.cpc / (campAov(t.campaignName) * T)))} conversion to reach ${S.targetAcos}% ACOS; ${Math.round(conf * 100)}% likely it converts below that (spend = ${(t.m.spend / cpa).toFixed(1)}x one allowed sale, ${fmt$(cpa)}).${twinOrders > 0 ? ' Its singular / plural form has an order, and this negative blocks that too.' : ''}`,
-        impact: { type: 'savings', value: t.m.spend * 14 / Math.max(days, 1) },
+        impact: { type: 'savings', value: t.m.spend * 14 / termDays },
         m: t.m, confidence: conf,
       });
     });
 
     // ---- 3. N-gram negative phrase candidates (low priority, opt-in)
     const grams = { 1: ngrams(decisionTerms, 1), 2: ngrams(decisionTerms, 2), 3: ngrams(decisionTerms, 3) };
+    const liveTerms = decisionTerms.filter((t) => t.live);
     [2, 3, 1].forEach((n) => {
-      grams[n].forEach((g) => {
-        if (g.m.orders > 0 || g.terms < 2) return;
+      const sold = new Set(grams[n].filter((g) => g.m.orders > 0).map((g) => g.gram)); // anywhere, live or not
+      (liveTerms.length === decisionTerms.length ? grams[n] : ngrams(liveTerms, n)).forEach((g) => {
+        if (sold.has(g.gram) || g.terms < 2) return;
         const thr = accountAov * T * (n === 1 ? 3 : 1.5);
         if (g.m.spend < thr || g.m.clicks < S.negMinClicks * (n === 1 ? 2 : 1.5)) return;
         if (brandOf(g.gram) || g.gram.length < 3 || belowBreakEven(g.m, '') < 0.9) return;
         // apply per ad group where it spent
         const groups = new Map();
-        decisionTerms.filter((t) => (' ' + t.term + ' ').includes(' ' + g.gram + ' ')).forEach((t) => { if (t.adGroupId) groups.set(t.adGroupId, t); });
+        liveTerms.filter((t) => (' ' + t.term + ' ').includes(' ' + g.gram + ' ')).forEach((t) => { if (t.adGroupId) groups.set(t.adGroupId, t); });
         const sg = ` ${singular(g.gram)} `; const holds = (x) => ` ${x} `.includes(sg);
         groups.forEach((t) => {
           if (isNegated(t.campaignId, t.adGroupId, g.gram)) return;
@@ -814,7 +860,7 @@
             target: g.gram, targetType: 'Negative Phrase', current: null, proposed: 'Negative Phrase', unit: '', field: 'Match Type',
             action: 'Add negative phrase (n-gram)',
             reason: `"${g.gram}" appears in ${g.terms} search terms: ${cnt(g.m.clicks)} clicks, ${fmt$(g.m.spend)} spend and 0 orders. Check that it is irrelevant before negating.`,
-            impact: { type: 'savings', value: g.m.spend / groups.size * 14 / Math.max(days, 1) }, m: g.m,
+            impact: { type: 'savings', value: g.m.spend / groups.size * 14 / termDays }, m: g.m,
           });
         });
       });
@@ -824,12 +870,14 @@
     model.targets.forEach((t) => {
       if (t.state !== 'enabled') return;
       const c = spC.find((x) => x.id === t.campaignId); if (!c || c.state !== 'enabled') return;
+      const own = model.adGroups.get(t.adGroupId); if (own && own.state !== 'enabled') return;
       const cur = t.effBid; if (!cur) return;
       // with a rolling window, judge the target on its search-term history for those days
       const tk = tKey(c.name, t.adGroupName, t.text, t.kind === 'keyword' ? t.matchType : '-');
       const winM = useTg && tgCamps.has(nk(c.name)) ? (tgById.get(t.keywordId || t.targetId) || tgByKey.get(tk) || derive(emptyM()))
         : useWin && winCamp.has(nk(c.name)) && !noTgtCamps.has(nk(c.name)) ? (winT.get(tk) || derive(emptyM())) : null;
       const m = winM || t.m; const cpa = cpaFor(c.name);
+      const mDays = !winM ? (useWin && win && win.bulkDays) || Math.max(days, 1) : useTg && tgCamps.has(nk(c.name)) ? covered(tg.coveredDays) : campDays;
       let nb = null; let reason = ''; let pr = 'medium'; let impact = { type: 'neutral', value: 0 };
       // Value-based bid: what a click is worth at target ACOS = order value x expected conversion x target ACOS.
       // Expected conversion blends the target's own data with its campaign's (K pseudo-clicks), so a target
@@ -838,7 +886,7 @@
       if (m.orders === 0 && m.clicks >= Math.max(20, S.negMinClicks) && belowBreakEven(m, c.name) >= 0.95 && m.spend >= cpa * 3) {
         add({ category: 'bid', priority: 'high', campaignName: c.name, adGroupName: t.adGroupName, campaignId: t.campaignId, adGroupId: t.adGroupId, entityRef: t,
           target: t.text, targetType: t.kind === 'keyword' ? `Keyword (${t.matchType})` : 'Auto target', current: 'enabled', proposed: 'paused', unit: '', field: 'State',
-          action: 'Pause target', reason: `${cnt(m.clicks)} clicks and ${fmt$(m.spend)} spent with 0 orders${winM ? ` in the ${wl}` : useWin ? ' (bulk file dates)' : ''} (${(m.spend / cpa).toFixed(1)}x the cost of one sale at target). 95%+ likely it converts below break-even.`, impact: { type: 'savings', value: m.spend * 14 / Math.max(days, 1) }, m });
+          action: 'Pause target', reason: `${cnt(m.clicks)} clicks and ${fmt$(m.spend)} spent with 0 orders${winM ? ` in the ${wl}` : useWin ? ' (bulk file dates)' : ''} (${(m.spend / cpa).toFixed(1)}x the cost of one sale at target). 95%+ likely it converts below break-even.`, impact: { type: 'savings', value: m.spend * 14 / mDays }, m });
         return;
       }
       if (evidence) {
@@ -855,7 +903,7 @@
           nb = capped;
           const basis = `${cnt(m.clicks)} clicks, ${cnt(m.orders)} order${m.orders >= 0.95 && m.orders < 1.05 ? '' : 's'}${m.sales ? `, ${fmtP(m.acos)} ACOS` : ''}${winM ? ` (${wl})` : useWin ? ' (bulk file dates: the search term report has no keyword column)' : ''}. A click is worth about ${fmt$(idealCpc)} at ${S.targetAcos}% ACOS (order value ${fmt$(aov)} x expected conversion ${fmtP(cvr)}), you pay ${fmt$(m.cpc)}.`;
           if (chg > 0) { reason = `Under-bid: ${basis} Raise the bid to win more of this traffic.`; pr = m.orders >= 2 ? 'high' : 'medium'; impact = { type: 'growth', value: m.sales * chg }; }
-          else { reason = `Over-paying: ${basis} Lower the bid toward that value.`; pr = m.spend >= cpa * 2 ? 'high' : 'medium'; impact = { type: 'savings', value: m.spend * -chg * 14 / Math.max(days, 1) }; }
+          else { reason = `Over-paying: ${basis} Lower the bid toward that value.`; pr = m.spend >= cpa * 2 ? 'high' : 'medium'; impact = { type: 'savings', value: m.spend * -chg * 14 / mDays }; }
           if (Math.abs(ideal / cur - 1) > Math.abs(chg) + 0.01) reason += ` Capped at ${chg > 0 ? '+' + S.maxBidUp : '-' + down}% this cycle${isBrand && chg < 0 ? ' (brand keyword: cut gently to keep defending your brand)' : ''}.`;
         }
       } else if (!winM && !(useWin && winCamp.has(nk(c.name))) && m.impressions < S.lowImpressions && m.clicks < 3 && (c.m.acos <= T * 1.2 || c.m.orders === 0)) {
@@ -896,7 +944,7 @@
 
     // ---- 6. Budgets & strategy
     const campaignStats = spC.map((c) => {
-      const avg = c.m.spend / Math.max(days, 1);
+      const avg = c.m.spend / campDays;
       const util = c.budget ? avg / c.budget : 0;
       const dmap = campDaily.get(nk(c.name));
       const cappedDays = dmap ? [...dmap.values()].filter((v) => c.budget && v >= c.budget * 0.9).length : null;
@@ -905,11 +953,11 @@
     spC.forEach((c) => {
       if (c.state !== 'enabled') return;
       const cs = campaignStats.find((x) => x.id === c.id);
-      if (cs.util >= S.budgetCapUtil / 100 && c.m.orders >= 1 && c.m.acos <= T) {
+      if (cs.util >= S.budgetCapUtil / 100 && c.m.orders >= 1 && c.m.acos <= T && campDays >= Math.min(days, 3)) { // one or two days are no average
         const nbud = Math.ceil(c.budget * (c.m.acos <= T * 0.6 ? 1.5 : 1.25));
         add({ category: 'budget', priority: 'high', campaignName: c.name, campaignId: c.id, entityRef: c, target: 'Daily budget', targetType: 'Campaign',
           current: c.budget, proposed: nbud, unit: '$', field: 'Daily Budget', action: 'Increase daily budget',
-          reason: `Spending ${fmtP(cs.util)} of budget on average${cs.cappedDays !== null ? ` (${cs.cappedDays} of ${days} days at or near the cap)` : ''} at a profitable ${fmtP(c.m.acos)} ACOS. It is losing sales when the budget runs out.`,
+          reason: `Spending ${fmtP(cs.util)} of budget on average${cs.cappedDays !== null ? ` (${cs.cappedDays} of ${campDays} days at or near the cap)` : ''} at a profitable ${fmtP(c.m.acos)} ACOS. It is losing sales when the budget runs out.`,
           impact: { type: 'growth', value: c.m.sales * (nbud / c.budget - 1) * 0.6 }, m: c.m });
       } else if (cs.util >= S.budgetCapUtil / 100 && c.m.acos > T * 1.5) {
         add({ category: 'budget', priority: 'low', selected: false, campaignName: c.name, campaignId: c.id, entityRef: c, target: 'Daily budget', targetType: 'Campaign',
@@ -938,7 +986,7 @@
     model.ads.forEach((a) => {
       if (a.state !== 'enabled') return;
       const ac = spC.find((x) => x.id === a.campaignId); if (ac && ac.state !== 'enabled') return;
-      const g = model.adGroups.get(a.adGroupId); if (!g || g.ads.filter((x) => x.state === 'enabled').length < 2) return;
+      const g = model.adGroups.get(a.adGroupId); if (!g || g.state !== 'enabled' || g.ads.filter((x) => x.state === 'enabled').length < 2) return;
       const cpa = a.m.orders ? a.m.aov * T : accountAov * T;
       const bad = (a.m.orders === 0 && a.m.spend >= cpa * 2) || (a.m.orders > 0 && a.m.acos > T * 2.5 && a.m.spend >= cpa * 3);
       if (!bad) return;
@@ -955,7 +1003,7 @@
     let sbIn = sb && sb.rows && sb.rows.length ? sb : null;
     if (!sbIn && tgSB.length) sbIn = { rows: tgSB, startDate: tg.startDate, endDate: tg.endDate, fromTargeting: true };
     const sbKw = sbKwHistory && sbKwHistory.rows.length ? sbKwHistory.rows : sbIn && !sbIn.fromTargeting && !sbIn.rows.some((r) => r.targeting) && tgSB.length ? tgSB : null;
-    const sbRes = sbIn ? analyzeSB(sbIn, bulk.sb, { S, T, add, accountAov, accountCvr, brandOf, protectedTerms, kwRows: sbKw, kwDays: sbKwHistory ? sbKwHistory.coveredDays : 0 }) : null;
+    const sbRes = sbIn ? analyzeSB(sbIn, bulk.sb, { S, T, add, accountAov, accountCvr, brandOf, protectedTerms, kwRows: sbKw, kwDays: sbKwHistory ? sbKwHistory.coveredDays : 0, dataDays: sbIn.fromTargeting ? tg.coveredDays : sbIn.coveredDays }) : null;
 
     // ---------------------------------------------- summaries
     const sevOrder = { high: 0, medium: 1, low: 2 };
@@ -1012,7 +1060,7 @@
     if (sbRes) insights.push(...sbRes.insights);
 
     return {
-      settings: S, period: { start: periodStart, end: periodEnd, days }, stSource, targetingHistory: useTg, total, totalBulk, stTotal, daily, sb: sbRes,
+      settings: S, period: { start: periodStart, end: periodEnd, days, coveredDays: campDays }, stSource, targetingHistory: useTg, total, totalBulk, stTotal, daily, sb: sbRes,
       window: Object.assign({ mode: useWin ? 'window' : 'period', days }, win || {}),
       campaigns, terms: termsTagged, ngrams: grams, products, recs, health, healthParts, insights,
       diag: diagnose(model, spC, terms, stRows, totalBulk),
@@ -1032,7 +1080,7 @@
       campaigns: spC.length, campaignStates: states, enabledCampaigns: spC.filter((c) => c.state === 'enabled').length,
       targets: model.targets.length, enabledTargets: model.targets.filter((t) => t.state === 'enabled').length,
       targetsWithBid: model.targets.filter((t) => t.state === 'enabled' && t.effBid).length,
-      reportRows: stRows.length, terms: terms.length, termsMatched: terms.filter((t) => t.adGroupId).length,
+      reportRows: stRows.length, terms: terms.length, termsMatched: terms.filter((t) => t.adGroupId).length, termsOff: terms.filter((t) => t.adGroupId && !t.live).length,
       termClicks: terms.reduce((a, t) => a + t.m.clicks, 0), bulkClicks: totalBulk.clicks, bulkSpend: totalBulk.spend,
       unmatchedCampaigns: [...unmatched.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name, spend]) => ({ name, spend, inBulk: camps.has(nk(name)) })),
       bulkCampaignNames: spC.slice(0, 5).map((c) => c.name),
@@ -1089,11 +1137,11 @@
         if (op === 'create' && /keyword/i.test(ent) && (!String(get(r, 'Keyword Text')).trim() || !String(get(r, 'Match Type')).trim())) bad.push(`row ${rowNo}: new ${ent} needs Keyword Text and Match Type`);
         if (op === 'create' && /^campaign$/i.test(ent) && !String(get(r, 'Campaign Name')).trim()) bad.push(`row ${rowNo}: new Campaign needs a Campaign Name`);
         const bid = get(r, 'Bid');
-        if (bid !== '' && bid !== null && (!isFinite(+bid) || +bid < 0.02)) bad.push(`row ${rowNo}: bid "${bid}" is below Amazon's $0.02 minimum`);
+        if (bid !== '' && bid !== null && (!isFinite(+bid) || +bid < 0.02)) bad.push(`row ${rowNo}: bid "${bid}" is below Amazon's 0.02 minimum`);
         const pct = get(r, 'Percentage');
         if (pct !== '' && pct !== null && (!isFinite(+pct) || +pct < 0 || +pct > 900)) bad.push(`row ${rowNo}: placement percentage "${pct}" must be 0-900`);
         const bud = get(r, 'Daily Budget');
-        if (bud !== '' && bud !== null && /^campaign$/i.test(ent) && (!isFinite(+bud) || +bud < 1)) bad.push(`row ${rowNo}: daily budget "${bud}" is below $1`);
+        if (bud !== '' && bud !== null && /^campaign$/i.test(ent) && (!isFinite(+bud) || +bud < 1)) bad.push(`row ${rowNo}: daily budget "${bud}" is below 1`);
       });
       bad.slice(0, 12).forEach((x) => sh.errors.push(x));
       if (bad.length > 12) sh.errors.push(`…and ${bad.length - 12} more rows with problems`);
@@ -1122,7 +1170,7 @@
       .sort((a, b) => (b.camel - a.camel) || (b.n - a.n)).slice(0, 6).map((o) => o.word);
   }
 
-  function analyzeSB(sb, sbBulk, { S, T, add, accountAov, accountCvr, brandOf, protectedTerms, kwRows, kwDays }) {
+  function analyzeSB(sb, sbBulk, { S, T, add, accountAov, accountCvr, brandOf, protectedTerms, kwRows, kwDays, dataDays }) {
     const rows = sb.rows; const days = sb.startDate && sb.endDate ? daysBetween(sb.startDate, sb.endDate) : S.periodDays;
     const zx = () => ({ ntbOrders: 0, ntbSales: 0, dpv: 0, tosW: 0 });
     const addX = (a, x) => { if (x) Object.keys(a).forEach((k) => { a[k] += x[k] || 0; }); return a; };
@@ -1169,16 +1217,18 @@
     const prior = total.m.clicks >= 40 && total.m.orders ? total.m.orders / total.m.clicks : accountCvr;
     const estCvr = (m) => (m.orders + 15 * prior) / (m.clicks + 15);
     const conf = (m) => { if (!m.clicks || !m.spend) return 0; const pBE = Math.min(0.95, (m.spend / m.clicks) / cpa); return 1 - poissonCdf(Math.floor(m.orders + 1e-9), m.clicks * pBE); };
+    const off = (e) => !!(e && e.state && e.state !== 'enabled'); // paused or archived
     let matched = 0; const recs = [];
     const push = (r) => { const x = add(Object.assign({ sb: true }, r)); recs.push(x); return x; };
 
-    const kd = kwDays || days; // days the keyword history really covers
+    const sbDays = clamp(dataDays || days, 1, Math.max(days, 1)); // days with Sponsored Brands data
+    const kd = kwDays || sbDays; // days the keyword history really covers
     keywords.forEach((k) => {
       const m = k.m; if (!m.spend) return;
       const e = (k.targetId && kwIdx.get('#' + k.targetId)) || kwIdx.get(`${lc(k.campaignName)}||${lc(k.keyword)}||${lc(k.matchType)}`) || kwIdx.get(`${lc(k.campaignName)}||${lc(k.keyword)}||-`);
       if (e) matched++;
-      const live = !e || e.state === 'enabled';
-      if (!live) return;
+      if (e && e.state !== 'enabled') return;
+      if (off(e ? campIdx.get('#' + e.campaignId) : campIdx.get(lc(k.campaignName))) || off(e ? agIdx.get('#' + e.adGroupId) : agIdx.get(`${lc(k.campaignName)}||${lc(k.adGroupName)}`))) return;
       let f = null; let reason = ''; let pr = 'medium'; let impact = { type: 'neutral', value: 0 }; let pause = false;
       const tos = k.tosIS ? ` Top-of-search impression share is ${fmtP(k.tosIS)}.` : '';
       if (m.orders === 0 && m.clicks >= Math.max(20, S.negMinClicks) && m.spend >= cpa * 3 && conf(m) >= 0.95) {
@@ -1228,9 +1278,10 @@
       if (brand) { protectedTerms.push({ term: t.term, campaignName: t.campaignName, brand, m, sb: true }); return; }
       // by ID first (new report), then by name
       const c = (t.campaignId && campIdx.get('#' + t.campaignId)) || campIdx.get(lc(t.campaignName)); const g = (t.adGroupId && agIdx.get('#' + t.adGroupId)) || agIdx.get(`${lc(t.campaignName)}||${lc(t.adGroupName)}`);
+      if (off(c) || off(g)) return;
       if (c && (negSet.has(`${c.campaignId}|${t.term}`) || sbOwn.has(`${c.campaignId}|${singular(t.term)}`))) return;
       const base = { category: 'sbNegative', priority: cf >= 0.9 ? 'high' : 'medium', campaignName: t.campaignName, adGroupName: t.adGroupName, target: t.term, targetType: 'SB negative exact', m,
-        reason: `${cnt(m.clicks)} clicks and ${fmt$(m.spend)} spent with no orders in Sponsored Brands; ${Math.round(cf * 100)}% likely it converts below break-even for ${S.targetAcos}% ACOS.`, impact: { type: 'savings', value: m.spend * 14 / days } };
+        reason: `${cnt(m.clicks)} clicks and ${fmt$(m.spend)} spent with no orders in Sponsored Brands; ${Math.round(cf * 100)}% likely it converts below break-even for ${S.targetAcos}% ACOS.`, impact: { type: 'savings', value: m.spend * 14 / sbDays } };
       if (c) push(Object.assign(base, { campaignId: c.campaignId, adGroupId: g ? g.adGroupId : '', sbSheet: c.sheet, current: null, proposed: 'Negative Exact', unit: '', field: 'Match Type', action: 'Add SB negative exact keyword' }));
       else push(Object.assign(base, { current: null, proposed: 'Negative Exact', unit: '', field: 'Match Type', infoOnly: true, selected: false, action: 'Add SB negative (manual)', reason: base.reason + ' Add it in Amazon Ads: the campaign is not in the bulk file\'s Sponsored Brands sheet.' }));
     });
@@ -1445,5 +1496,5 @@
     return wb;
   }
 
-  return { DEFAULT_SETTINGS, parseWorkbook, analyze, buildBulkRows, bulkWorkbook, combineReports, combineSbKeywords, granularityOf, reportSummary, checkBulkFile, dailySeries, ngrams, derive, emptyM, addM, isAsin, fmt$, fmtP, toDateStr, addDays, daysBetween };
+  return { DEFAULT_SETTINGS, parseWorkbook, analyze, buildBulkRows, bulkWorkbook, combineReports, combineSbKeywords, fileDates, granularityOf, reportSummary, checkBulkFile, dailySeries, ngrams, derive, emptyM, addM, isAsin, fmt$, fmtP, toDateStr, addDays, daysBetween };
 });

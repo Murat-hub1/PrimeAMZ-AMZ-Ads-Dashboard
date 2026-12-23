@@ -91,6 +91,13 @@
   let CUR = 'USD';
   const nf = (o) => new Intl.NumberFormat('en-US', o);
   const money = (n, dp = 2) => (isFinite(n) ? nf({ style: 'currency', currency: CUR, minimumFractionDigits: dp, maximumFractionDigits: dp }).format(n) : '—');
+  const curSymbol = () => nf({ style: 'currency', currency: CUR }).formatToParts(0).find((x) => x.type === 'currency').value;
+  /** Currency of the client's account: named by the period's report, else by the latest report in the history. */
+  function setCurrency() {
+    const latest = S.reports.filter((r) => r.currency).sort((a, b) => b.end.localeCompare(a.end))[0];
+    CUR = (S.period && S.period.st && S.period.st.currency) || (latest && latest.currency) || (S.client && S.client.currency) || 'USD';
+    try { nf({ style: 'currency', currency: CUR }); } catch { CUR = 'USD'; }
+  }
   const moneyK = (n) => (Math.abs(n) >= 10000 ? nf({ style: 'currency', currency: CUR, notation: 'compact', maximumFractionDigits: 1 }).format(n) : money(n, Math.abs(n) >= 1000 ? 0 : 2));
   const moneyTick = (v) => (Math.abs(v) >= 10000 ? moneyK(v) : money(v, 0));
   const int = (n) => nf({ maximumFractionDigits: 0 }).format(n || 0);
@@ -206,7 +213,16 @@
   const bucketLabel = (b, short) => (b.kind === 'week' ? (short ? fmtDate(b.week) : fmtDateY(b.week)) : `${fmtDate(b.start)} – ${short ? fmtDate(b.end) : fmtDateY(b.end)}`);
   const perWeek = (b) => (b.kind === 'summary' && b.days > 7 ? 7 / b.days : 1); // summary blocks are charted as a weekly average
 
-  const anchorEnd = () => S.period.end || (S.period.st && S.period.st.endDate) || (historyRange('sp') || {}).end || '';
+  /** Dates of an upload: its report's, else the ones entered, else those in the bulk file's name, else the latest search term report's (guess). */
+  function periodDates(p) {
+    if (p.st && p.st.startDate && p.st.endDate) return { start: p.st.startDate, end: p.st.endDate };
+    if (p.start && p.end) return { start: p.start, end: p.end };
+    const f = E.fileDates(p.files && p.files.bulk); if (f) return { start: f[0], end: f[1] };
+    if (p.end) return { start: E.addDays(p.end, -13), end: p.end };
+    const last = S.reports.filter((r) => r.type === 'sp').sort((a, b) => b.end.localeCompare(a.end) || String(b.uploadedAt || '').localeCompare(String(a.uploadedAt || '')))[0];
+    return last ? { start: last.start, end: last.end, guess: true } : { start: '', end: '' };
+  }
+  const anchorEnd = () => S.period.end || periodDates(S.period).end;
   const winLabel = () => { if (!S.result || S.result.window.mode !== 'window') return ''; const w = S.result.window; return w.custom ? `${fmtDate(w.start)} – ${fmtDateY(w.end)} · ${w.days} days` : `Last ${w.days} days · ${fmtDate(w.start)} – ${fmtDateY(w.end)}`; };
   const winWords = (w) => (w.custom ? `the ${w.days} selected days` : `the last ${w.days} days`);
 
@@ -221,14 +237,16 @@
   }
   async function analyzeCurrent() {
     await flushDecisions();
+    setCurrency();
     if (!S.period) { S.result = null; return; }
     const settings = Object.assign({}, E.DEFAULT_SETTINGS, rulesV2(S.client.settings || {}));
     const p = S.period; const days = S.winDays; const end = anchorEnd();
     let wStart = ''; let wEnd = ''; let n = 0; const custom = days === -1 && !!S.winRange;
     if (custom) { wStart = S.winRange.start; wEnd = S.winRange.end; n = E.daysBetween(wStart, wEnd); } else if (days > 0 && end) { wEnd = end; wStart = E.addDays(end, -(days - 1)); n = days; }
     let st = p.st || null; let sb = null; let sbKw = null; let win = null; S.prevWin = null; S.winNote = '';
-    const bulkDays = p.start && p.end ? E.daysBetween(p.start, p.end) : (p.st && p.st.startDate ? E.daysBetween(p.st.startDate, p.st.endDate) : 14);
-    let range = [(p.st && p.st.startDate) || p.start, (p.st && p.st.endDate) || p.end];
+    const pd = periodDates(p); S.addedSt = null;
+    const bulkDays = p.start && p.end ? E.daysBetween(p.start, p.end) : (pd.start ? E.daysBetween(pd.start, pd.end) : 14);
+    let range = [pd.start, pd.end];
     if (wStart) {
       const start = wStart; const end = wEnd; const days = n;
       const c = E.combineReports(await loadReports(S.reports.filter((r) => r.type === 'sp' && overlaps(r, start, end))), start, end);
@@ -240,6 +258,12 @@
         if (pr.coveredDays >= days * 0.8) S.prevWin = pr;
       } else S.winNote = `No Sponsored Products search term reports cover ${fmtDate(start)} – ${fmtDateY(end)}. Showing the upload period instead. Add past reports under Upload Data → Past reports.`;
     } else if (days > 0) S.winNote = 'This period has no end date, so a rolling window cannot be placed. Showing the upload period.';
+    // The bulk file was uploaded without a search term report: use the ones added to the history for its dates
+    const inBulk = !!(p.bulk.embeddedST && p.bulk.embeddedST.length);
+    if (!st && !inBulk && pd.start) {
+      const c = E.combineReports(await loadReports(S.reports.filter((r) => r.type === 'sp' && overlaps(r, pd.start, pd.end))), pd.start, pd.end);
+      if (c.rows.length) { st = { rows: c.rows, startDate: pd.start, endDate: pd.end, currency: CUR, coveredDays: c.coveredDays }; S.addedSt = { coveredDays: c.coveredDays, days: c.days, used: c.used }; }
+    }
     if (range[0] && range[1]) {
       const metas = S.reports.filter((r) => r.type === 'sb' && overlaps(r, range[0], range[1]));
       if (metas.length) { const c = E.combineReports(await loadReports(metas), range[0], range[1]); if (c.rows.length) sb = { rows: c.rows, startDate: range[0], endDate: range[1], coveredDays: c.coveredDays, reports: c.reports }; }
@@ -253,9 +277,7 @@
       if (sbs.length || metas.length) sbKw = E.combineSbKeywords(await loadReports(sbs), await loadReports(metas), range[0], range[1]);
     }
     S.sbMeta = sb ? { coveredDays: sb.coveredDays, reports: sb.reports, days: E.daysBetween(range[0], range[1]) } : null;
-    CUR = (p.st && p.st.currency) || (S.reports[0] && S.reports[0].currency) || S.client.currency || 'USD';
-    try { nf({ style: 'currency', currency: CUR }); } catch { CUR = 'USD'; }
-    S.result = E.analyze({ bulk: p.bulk, st, sb, sbKw, tg, window: win, settings });
+    S.result = E.analyze({ bulk: p.bulk, st, sb, sbKw, tg, window: win, period: pd.guess && inBulk ? null : pd, currency: CUR, settings });
     const dec = S.period.decisions || {};
     S.result.recs.forEach((r) => { const d = dec[r.key]; if (d) { if (d.s !== undefined) r.selected = d.s; if (d.v !== undefined && d.v !== null) r.proposed = d.v; } });
     syncLinked();
@@ -316,11 +338,15 @@
   async function flushDecisions(closing) {
     if (!saveT || !S.period || !S.result) return;
     clearTimeout(saveT); saveT = null;
-    const dec = {};
+    // Choices made in another date window stay: only what was changed in this one is written over them.
+    const dec = Object.assign({}, S.period.decisions);
     S.result.recs.forEach((r) => {
-      if (r.done) { const old = (S.period.decisions || {})[r.key]; if (old) dec[r.key] = old; return; }
-      const o = {}; if (r.selected !== r.defaultSelected) o.s = r.selected; if (r.proposed !== r.original) o.v = r.proposed;
-      if (Object.keys(o).length) dec[r.key] = o;
+      if (r.done) return;
+      const old = dec[r.key] || {}; const has = (x) => x !== undefined && x !== null;
+      const ticked = has(old.s) ? old.s : r.defaultSelected; const value = has(old.v) ? old.v : r.original;
+      if (r.selected === ticked && r.proposed === value) return;
+      const o = {}; if (has(old.s) || r.selected !== r.defaultSelected) o.s = r.selected; if (r.proposed !== r.original) o.v = r.proposed;
+      if (Object.keys(o).length) dec[r.key] = o; else delete dec[r.key];
     });
     S.period.decisions = dec;
     const url = `/api/clients/${S.client.id}/periods/${S.period.id}`;
@@ -549,7 +575,7 @@
   function aiContext() {
     const r = S.result; const sm = (m) => ({ spend: +m.spend.toFixed(2), sales: +m.sales.toFixed(2), orders: m.orders, clicks: m.clicks, impressions: m.impressions, acos: m.sales ? +(m.acos * 100).toFixed(1) : null, cpc: +m.cpc.toFixed(2), cvr: +(m.cvr * 100).toFixed(1) });
     return {
-      client: S.client.name, period: { start: r.period.start, end: r.period.end, days: r.period.days }, targetAcosPct: r.settings.targetAcos,
+      client: S.client.name, period: { start: r.period.start, end: r.period.end, days: r.period.days }, currency: CUR, targetAcosPct: r.settings.targetAcos,
       analysisWindow: r.window.mode === 'window' ? { start: r.window.start, end: r.window.end, custom: !!r.window.custom, days: r.window.days, coveredDays: r.window.coveredDays, reports: r.window.reports, note: 'Search-term, target and campaign metrics are from the report history for this window; placements and products are from the bulk file.' } : 'upload period',
       totals: sm(r.total), comparedWith: compareBase() ? { label: compareBase().label, ...sm(E.derive(Object.assign(E.emptyM(), compareBase().m))) } : null, healthScore: r.health,
       weeklyTimeline: { note: 'Rows with kind "summary" are one total for a whole summary report range (no weekly split).', sponsoredProducts: weekly('sp').slice(-16).map((w) => ({ from: w.start, to: w.end, kind: w.kind, ...sm(w.m) })), sponsoredBrands: weekly('sb').slice(-16).map((w) => ({ from: w.start, to: w.end, kind: w.kind, ...sm(w.m) })) },
@@ -643,6 +669,7 @@
     items.push([d.enabledCampaigns > 0, `${d.enabledCampaigns} enabled campaign${d.enabledCampaigns === 1 ? '' : 's'}, ${d.targetsWithBid} enabled keywords / targets with a bid`]);
     items.push([d.bulkClicks > 0 || d.termClicks > 0, `Performance: ${int(d.bulkClicks)} clicks in the bulk file, ${int(d.termClicks)} clicks in the search term reports`]);
     items.push([!d.terms || d.termsMatched / d.terms >= 0.5, `Search terms: ${int(d.terms)}, of which ${int(d.termsMatched)} match a campaign and ad group in the bulk file`]);
+    if (d.termsOff) items.push([d.termsOff < d.terms / 2, `${int(d.termsOff)} of them belong to paused or archived campaigns or ad groups, where no changes are suggested`]);
     if (!d.campaigns) cause = 'The bulk file has no Sponsored Products campaigns. Download it again in Amazon Ads → Bulk operations with "Sponsored Products" ticked.';
     else if (!d.enabledCampaigns) cause = 'Every campaign in this bulk file is paused or archived, and changes are only suggested for enabled campaigns. Check that this is a recent bulk file from the right account (marketplace), with enabled campaigns included.';
     else if (d.bulkClicks === 0 && d.termClicks === 0) cause = 'The bulk file and reports have no clicks for these dates. In Amazon Ads → Bulk operations, pick a date range (e.g. last 30 days) so performance columns are filled, and check the Data window in the top bar.';
@@ -673,7 +700,8 @@
     } else {
       dates = r.period.start ? `${fmtDate(r.period.start)} – ${fmtDateY(r.period.end)}` : periodLabel(p);
       note = 'Upload period';
-      detail = `Only this period's search term report is used. Bids, budgets and IDs come from its bulk file.`;
+      detail = S.addedSt ? `Search terms come from the reports added to the history for these dates (${S.addedSt.coveredDays} of ${S.addedSt.days} days). Bids, budgets and IDs come from the bulk file.` : `Only this period's search term report is used. Bids, budgets and IDs come from its bulk file.`;
+      if (S.addedSt && S.addedSt.coveredDays < S.addedSt.days) note += ` · ${S.addedSt.coveredDays} of ${S.addedSt.days} days with reports`;
       const sp = S.reports.filter((x) => x.type === 'sp'); const rg = historyRange('sp');
       const pS = r.period.start || ''; const pE = r.period.end || '';
       if (isAdmin() && pE && rg && sp.some((x) => x.start < pS || x.end > pE)) {
@@ -720,7 +748,7 @@
       const x = S.result.recs.find((y) => y.id === el.dataset.edit); let v = parseFloat(el.value);
       if (!isFinite(v) || v < 0) { el.value = x.proposed; return; }
       if (x.unit === '$') v = Math.round(v * 100) / 100; else v = Math.round(v);
-      if (x.field === 'Bid' && (v < 0.02)) { toast('Amazon\'s minimum bid is $0.02', true); el.value = x.proposed; return; }
+      if (x.field === 'Bid' && (v < 0.02)) { toast(`Amazon's minimum bid is ${money(0.02)}`, true); el.value = x.proposed; return; }
       x.proposed = v; x.selected = true; saveDecisions(); rerenderView();
     }));
   }
@@ -788,7 +816,7 @@
     const rowHtml = (c) => `<tr style="cursor:pointer" data-camp="${c.id}">
       <td class="name"><span class="trunc" style="max-width:250px" title="${esc(c.name)}">${S.ui.openCamp === c.id ? '▾' : '▸'} ${esc(c.name)}</span><small>${c.state !== 'enabled' ? `<span class="tag neutral">${esc(c.state)}</span> ` : ''}${esc(c.targetingType)} · ${esc(c.strategy)}${c.portfolio ? ' · ' + esc(c.portfolio) : ''}</small></td>
       <td class="n">${money(c.budget, 0)}</td>
-      <td><div class="util"><div class="meter"><span style="width:${Math.min(100, c.util * 100)}%;background:${c.util >= r.settings.budgetCapUtil / 100 ? 'var(--serious)' : 'var(--series-1)'}"></span></div><small class="num">${pct(c.util, 0)}</small></div>${c.cappedDays ? `<div class="small muted">${c.cappedDays}/${r.period.days} days capped</div>` : ''}</td>
+      <td><div class="util"><div class="meter"><span style="width:${Math.min(100, c.util * 100)}%;background:${c.util >= r.settings.budgetCapUtil / 100 ? 'var(--serious)' : 'var(--series-1)'}"></span></div><small class="num">${pct(c.util, 0)}</small></div>${c.cappedDays ? `<div class="small muted">${c.cappedDays}/${r.period.coveredDays} days capped</div>` : ''}</td>
       <td class="n">${money(c.m.spend)}</td><td class="n">${money(c.m.sales)}</td><td class="n">${acosHtml(c.m)}</td><td class="n">${c.m.roas.toFixed(2)}</td>
       <td class="n">${int(c.m.orders)}</td><td class="n">${pct(c.mBulk.ctr, 2)}</td><td class="n">${pct(c.m.cvr)}</td><td class="n">${money(c.m.cpc)}</td>
       <td class="n">${c.recCount ? `<span class="tag brand">${c.recCount}</span>` : '<span class="muted">—</span>'}</td></tr>
@@ -1165,15 +1193,17 @@
     if (!S.client) return emptyState('Create a client first', 'Each client account keeps its own upload history and settings.', '<button class="btn primary" data-act="new-client">+ Create client</button>');
     const u = S.upload; const full = u.mode !== 'reports';
     const zone = (k, title, hint, opt) => { const f = u[k]; return `<label class="drop ${f ? 'done' : ''}" data-drop="${k}"><input type="file" accept=".xlsx,.xls,.csv" data-file="${k}"><div class="ic">${f ? icon('check') : icon(k === 'sb' ? 'brands' : 'upload')}</div><h4>${f ? esc(f.fileName) : title}${!f && opt ? ' <span class="opt">optional</span>' : ''}</h4><p>${f ? fileDesc(f) : hint}</p></label>`; };
-    const st = u.st; const lbl = u.label !== undefined ? u.label : (st && st.startDate ? `${fmtDate(st.startDate)} – ${fmtDateY(st.endDate)}` : '');
+    const st = u.st; const bd = E.fileDates(u.bulk && u.bulk.fileName) || ['', ''];
+    const upStart = (st && st.startDate) || u.start || bd[0]; const upEnd = (st && st.endDate) || u.end || bd[1];
+    const lbl = u.label !== undefined ? u.label : (upStart && upEnd ? `${fmtDate(upStart)} – ${fmtDateY(upEnd)}` : '');
     const seg = `<div class="seg" role="tablist">${[['full', 'Full review · bulk + reports'], ['reports', 'Past reports only']].map(([k, l]) => `<button class="${u.mode === k ? 'on' : ''}" data-upmode="${k}">${l}</button>`).join('')}</div>`;
     let body; let side;
     if (full) {
       body = `<div class="grid g-2">${zone('bulk', 'Bulk operations file', 'Amazon Ads → Bulk operations (.xlsx). Required.')}${zone('st', 'Search term report', 'Sponsored Products search term report, or Amazon\'s new combined "Search term" report (fills both report boxes). Recommended.', true)}${zone('sb', 'Sponsored Brands report', 'Sponsored Brands → Keyword or Search term (.xlsx or .csv). Filled automatically by the new combined report.', true)}${zone('tg', 'Targeting report', 'Amazon\'s new Targeting report (SP + SB keywords and targets). Gives every keyword its own bid history.', true)}</div>
         <div class="form-grid" style="margin-top:18px">
           <div class="field"><label>Period label</label><input class="input" id="upLabel" value="${esc(lbl)}" placeholder="e.g. Dec 1 – Dec 14, 2026"></div>
-          <div class="field"><label>Start date</label><input class="input" type="date" id="upStart" value="${esc((st && st.startDate) || u.start || '')}"></div>
-          <div class="field"><label>End date</label><input class="input" type="date" id="upEnd" value="${esc((st && st.endDate) || u.end || '')}"></div>
+          <div class="field"><label>Start date</label><input class="input" type="date" id="upStart" value="${esc(upStart)}"></div>
+          <div class="field"><label>End date</label><input class="input" type="date" id="upEnd" value="${esc(upEnd)}"></div>
         </div>
         <div style="display:flex;gap:10px;margin-top:18px;align-items:center"><button class="btn primary" id="upGo" ${u.bulk ? '' : 'disabled'}>${icon('sparkle')} Analyze & save period</button>${u.bulk || u.st || u.sb || u.tg ? '<button class="btn ghost" id="upReset">Clear</button>' : ''}<span class="small muted">${u.bulk ? '' : 'Add the bulk file to continue.'}</span></div>`;
       side = `<div class="card"><div class="card-h"><h3>Every 14 days</h3></div><div class="card-b"><ol class="steps">
@@ -1281,7 +1311,7 @@
       }
     } catch (e) { toast(e.message, true); }
     try { await refreshReports(); } catch (e) { toast(e.message, true); }
-    if (ok) toast(`${ok} report${ok > 1 ? 's' : ''} added to the history${S.winDays ? '' : '. Pick a 7 / 14 / 30-day window in the top bar to use them'}`);
+    if (ok) toast(`${ok} report${ok > 1 ? 's' : ''} added to the history${S.winDays || S.addedSt ? '' : '. Pick a 7 / 14 / 30-day window in the top bar to use them'}`);
     render();
   }
 
@@ -1308,7 +1338,7 @@
       </div></div></div>
       ${clientLoginCard()}
       <div class="card mt"><div class="card-h"><h3>Optimisation rules</h3><span class="sub">Saved per client · applied to every period</span><span class="spacer"></span><button class="btn sm ghost" id="setDefaults">Reset to defaults</button></div><div class="card-b"><div class="form-grid">
-        ${SETTING_FIELDS.map(([k, l, unit, help]) => `<div class="field"><label for="set_${k}">${l}</label><div class="with-unit"><input class="input num" type="number" step="any" min="0" id="set_${k}" value="${s[k]}">${unit ? `<span>${unit}</span>` : ''}</div><small>${help}</small></div>`).join('')}
+        ${SETTING_FIELDS.map(([k, l, unit, help]) => `<div class="field"><label for="set_${k}">${l}</label><div class="with-unit"><input class="input num" type="number" step="any" min="0" id="set_${k}" value="${s[k]}">${unit ? `<span>${unit === '$' ? curSymbol() : unit}</span>` : ''}</div><small>${help}</small></div>`).join('')}
       </div><div style="margin-top:18px;display:flex;gap:10px"><button class="btn primary" id="setSave">Save & re-analyze</button></div></div></div>
       <div class="card mt"><div class="card-h"><h3>Uploaded periods</h3></div><div class="card-b" style="padding:12px 0 0">${table('setPeriods', [
         { k: 'l', label: 'Period', f: (p) => `<b>${esc(periodLabel(p))}</b>` }, { k: 'f', label: 'Files', f: (p) => `<span class="small muted">${esc((p.files && p.files.bulk) || '')}${p.files && p.files.st ? '<br>' + esc(p.files.st) : ''}</span>` },
@@ -1419,7 +1449,7 @@
     else if (act === 'use-window') applyWindow(+a.dataset.days);
     else if (act === 'add-brand') addBrandTerm(a.dataset.term);
     else if (act === 'rename-client') renameClientModal();
-    else if (act === 'sel-prio') { S.result.recs.forEach((r) => { r.selected = r.done ? false : r.defaultSelected; }); syncLinked(); saveDecisions(); rerenderView(); }
+    else if (act === 'sel-prio') { S.result.recs.forEach((r) => { r.selected = r.done ? false : r.defaultSelected; const d = !r.done && (S.period.decisions || {})[r.key]; if (d) delete d.s; }); syncLinked(); saveDecisions(); rerenderView(); }
     else if (act === 'mark-done') markBatchDone();
     else if (act === 'pending-discard') saveDone({ pending: null }, 'OK: those changes stay open');
     else if (act === 'sel-none') { S.result.recs.forEach((r) => { r.selected = false; }); saveDecisions(); rerenderView(); }
