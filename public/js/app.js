@@ -137,10 +137,11 @@
   function renderClientSelect() {
     $('#clientSel').innerHTML = S.clients.length ? S.clients.map((c) => `<option value="${c.id}" ${S.client && c.id === S.client.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('') : '<option value="">No clients yet</option>';
   }
+  const loadChanges = () => api('GET', `/api/clients/${S.client.id}/changes`).catch(() => ({ batches: [], outcomes: {} }));
   async function selectClient(id) {
     await flushDecisions();
     S.client = S.clients.find((c) => c.id === id) || null;
-    S.periods = []; S.period = null; S.result = null; S.prev = null; S.prevWin = null; S.reports = []; S.repCache = {};
+    S.periods = []; S.period = null; S.result = null; S.plan = null; S.prev = null; S.prevWin = null; S.reports = []; S.repCache = {}; S.changes = { batches: [], outcomes: {} };
     if (!S.client || S.upload.clientId !== S.client.id) S.upload = { mode: 'full', staged: [], clientId: S.client && S.client.id };
     renderClientSelect();
     if (!S.client) { renderPeriodSelect(); return; }
@@ -148,7 +149,7 @@
     S.winDays = +((S.client.settings || {}).analysisDays) || 0;
     S.winRange = (S.client.settings || {}).analysisRange || null;
     if (S.winDays === -1 && !(S.winRange && S.winRange.start && S.winRange.end)) S.winDays = 0;
-    [S.periods, S.reports] = await Promise.all([api('GET', `/api/clients/${S.client.id}/periods`), api('GET', `/api/clients/${S.client.id}/reports`).catch(() => [])]);
+    [S.periods, S.reports, S.changes] = await Promise.all([api('GET', `/api/clients/${S.client.id}/periods`), api('GET', `/api/clients/${S.client.id}/reports`).catch(() => []), loadChanges()]);
     renderPeriodSelect();
     if (S.periods.length) await selectPeriod(S.periods[0].id);
   }
@@ -242,10 +243,34 @@
     delete o.negCpaMultiple;
     return o;
   }
-  async function analyzeCurrent() {
+  const isoDay = (x) => { const d = new Date(x); return isNaN(d) ? '' : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const latestPeriod = () => S.periods[0] && S.period && S.periods[0].id === S.period.id;
+  /** Changes applied in Amazon, as the engine needs them; "before" = already in place when this bulk file was made. */
+  function planChanges(until) {
+    return S.changes.batches.filter((b) => !until || b.at < until).flatMap((b) => {
+      const harvested = new Set(b.items.filter((x) => x.y === 'harvest').map((x) => x.t));
+      return b.items.map((x) => Object.assign({}, x, { id: `${b.id}|${x.k}`, p: b.periodId, d: isoDay(b.at || b.doneAt), before: b.periodId !== S.period.id && String(b.at || b.doneAt) < S.period.uploadedAt, iso: x.y === 'negative' && harvested.has(x.t) }));
+    }).filter((x) => x.d && x.v !== undefined && x.v !== null);
+  }
+  /** One plan per bulk file: what to change today. It picks its own dates and never depends on the date menu. */
+  async function buildPlan(settings) {
+    const p = S.period; const pd = periodDates(p); const i = S.periods.findIndex((x) => x.id === p.id); const next = i > 0 ? S.periods[i - 1].uploadedAt : ''; const until = next ? isoDay(next) : '';
+    const metas = S.reports.filter((r) => !until || r.start <= until); const last = metas.map((r) => r.end).concat(pd.end || []).sort().pop() || '';
+    const from = last && E.addDays(last, -(settings.planDays + settings.settleDays + 7));
+    const reports = await loadReports(metas.filter((r) => r.end >= from));
+    const inp = E.planInputs({ bulk: p.bulk, period: Object.assign({ uploadedAt: p.uploadedAt }, pd), reports, settings, until });
+    if (!inp.st && p.st && p.st.rows && !p.st.startDate) inp.st = p.st; // a report without dates can't join the history
+    inp.plan.changes = planChanges(next); inp.plan.outcomes = S.changes.outcomes || {};
+    const inBulk = !!(p.bulk.embeddedST && p.bulk.embeddedST.length);
+    const plan = E.analyze(Object.assign({ bulk: p.bulk, period: pd.guess && inBulk ? null : pd, currency: CUR, settings }, inp));
+    const fresh = {}; plan.plan.outcomes.forEach((o) => { if (o.final && o.r !== 'notapplied' && !S.changes.outcomes[o.id]) fresh[o.id] = { r: o.r, b: o.b, a: o.a, v: o.v, up: o.up }; });
+    if (isAdmin() && Object.keys(fresh).length) { Object.assign(S.changes.outcomes, fresh); api('PUT', `/api/clients/${S.client.id}/outcomes`, { outcomes: fresh }).catch(() => { /* measured again next time */ }); }
+    return plan;
+  }
+  async function analyzeCurrent(viewOnly) {
     await flushDecisions();
     setCurrency();
-    if (!S.period) { S.result = null; return; }
+    if (!S.period) { S.result = null; S.plan = null; return; }
     const settings = Object.assign({}, E.DEFAULT_SETTINGS, rulesV2(S.client.settings || {}));
     const p = S.period; const days = S.winDays; const end = anchorEnd();
     let wStart = ''; let wEnd = ''; let n = 0; const custom = days === -1 && !!S.winRange;
@@ -284,7 +309,12 @@
       if (sbs.length || metas.length) sbKw = E.combineSbKeywords(await loadReports(sbs), await loadReports(metas), range[0], range[1]);
     }
     S.sbMeta = sb ? { coveredDays: sb.coveredDays, reports: sb.reports, days: E.daysBetween(range[0], range[1]) } : null;
-    S.result = E.analyze({ bulk: p.bulk, st, sb, sbKw, tg, window: win, period: pd.guess && inBulk ? null : pd, currency: CUR, settings });
+    if (!viewOnly || !S.plan) { S.plan = null; S.plan = await buildPlan(settings); viewOnly = false; }
+    S.result = E.analyze({ bulk: p.bulk, st, sb, sbKw, tg, window: win, period: pd.guess && inBulk ? null : pd, currency: CUR, settings, planRecs: S.plan.recs });
+    // a summary report has one total per search term for its whole range: shorter dates can only be an estimate
+    if (win && isAdmin() && (win.used || []).some((u) => { const m = S.reports.find((x) => x.id === u.id); return m && (u.granularity || m.granularity) === 'summary' && u.days < m.days; })) S.winNote = 'Estimated: a summary report covers more days than these dates, so its totals are split evenly by day. Daily reports give exact numbers.';
+    else if (win && win.coveredDays < win.days && isAdmin()) S.winNote = `Reports cover ${win.coveredDays} of these ${win.days} days.`;
+    if (viewOnly) return;
     renameKeys();
     const dec = S.period.decisions || {};
     S.result.recs.forEach((r) => { const d = dec[r.key]; if (d) { if (d.s !== undefined) r.selected = d.s; if (d.v !== undefined && d.v !== null) r.proposed = d.v; } });
@@ -333,7 +363,7 @@
   async function saveDone(fields, msg) {
     Object.assign(S.period, fields); renameKeys();
     applyDoneMarks(); rerenderView(); renderNav(); setTopbar($('#title').textContent);
-    try { await api('PATCH', `/api/clients/${S.client.id}/periods/${S.period.id}`, fields); if (msg) toast(msg); } catch (e) { toast('Could not save: ' + e.message, true); }
+    try { await api('PATCH', `/api/clients/${S.client.id}/periods/${S.period.id}`, fields); if (msg) toast(msg); if (fields.batches) { S.changes = await loadChanges(); await analyzeCurrent(); rerenderView(); } } catch (e) { toast('Could not save: ' + e.message, true); }
   }
   function markBatchDone() {
     const pd = S.period.pending; if (!pd) return;
@@ -358,10 +388,25 @@
     const pd = S.period.pending; const batches = S.period.batches || [];
     let out = '';
     if (pd) out += `<div class="pending-bar">${icon('upload')}<span><b>${esc(pd.file)}</b> was downloaded ${new Date(pd.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} with ${pd.items.length} change${pd.items.length === 1 ? '' : 's'}. Once Amazon shows the upload as processed with no errors, mark ${pd.items.length === 1 ? 'it' : 'them'} done.</span><button class="btn sm primary" data-act="mark-done">${icon('check')} Mark ${pd.items.length} as done</button><button class="btn sm ghost" data-act="pending-discard" title="Amazon rejected the file, or it was not uploaded">Not uploaded</button></div>`;
-    const link = '<button class="linkish" data-act="applied-history">View full history</button>';
+    const link = `<button class="linkish" data-act="applied-history">View full history</button>${resultsLine()}`;
     if (!batches.length && S.periods.length > 1) out += `<div class="done-log">${icon('check')}<span>Applied in Amazon: nothing from this bulk file yet</span>${link}</div>`;
     if (batches.length) out += `<div class="done-log">${icon('check')}<span>Applied in Amazon: ${batches.map((b) => `<span class="done-batch">${new Date(b.doneAt || b.at).toLocaleDateString([], { month: 'short', day: 'numeric' })} · ${b.n} change${b.n === 1 ? '' : 's'}<button class="linkish" data-undo-batch="${b.id}" title="Open these changes again (e.g. if Amazon reported errors)">undo</button></span>`).join('')}</span>${link}</div>`;
     return out;
+  }
+
+  const RESULT = { worked: ['good', 'Worked'], worse: ['crit', 'Did worse'], flat: ['neutral', 'No clear change'], early: ['info', 'Too early'], split: ['neutral', 'Needs daily reports'], notapplied: ['warn', 'Not in Amazon'], none: ['neutral', 'No data'] };
+  const planOutcomes = () => { const m = new Map(Object.entries(S.changes.outcomes || {})); if (S.plan && S.plan.plan) S.plan.plan.outcomes.forEach((o) => m.set(o.id, o)); return m; };
+  /** How the changes applied so far did, in one line. */
+  function resultsLine() {
+    const n = {}; planOutcomes().forEach((o) => { n[o.r] = (n[o.r] || 0) + 1; });
+    const parts = ['worked', 'flat', 'worse', 'early', 'notapplied', 'split'].filter((k) => n[k]).map((k) => `<b class="num">${n[k]}</b> ${RESULT[k][1].toLowerCase().replace('amazon', 'Amazon')}`); if (!parts.length) return '';
+    const p = S.plan.plan; const st = p.steps; const set = S.plan.settings; const tuned = p.up !== set.maxBidUp || p.down !== set.maxBidDown;
+    return `<span class="done-results" title="Before and after each change, with late sales left out. ${esc(st.nUp ? `Raises: ${st.wUp} of ${st.nUp} worked. ` : '')}${esc(st.nDown ? `Cuts: ${st.wDown} of ${st.nDown} worked.` : '')}">Results: ${parts.join(' · ')}${tuned ? ` · bid steps now up to +${p.up}% / −${p.down}%` : ''}</span>`;
+  }
+  function resultTag(o, unit) {
+    if (!o || !RESULT[o.r]) return ''; const [c, l] = RESULT[o.r]; const side = (x) => (x && x.d ? `${money(x.sales / x.d)} sales and ${money(x.spend / x.d)} spend a day (${x.d} days)` : 'no data');
+    const why = o.r === 'notapplied' ? 'The next bulk file still shows the old value: the upload did not reach Amazon, or Amazon rejected this row.' : o.r === 'split' ? 'Summary reports have one total for days before and after this change. Download reports with Time unit: Daily.' : o.b || o.a ? `Before: ${side(o.b)}. After: ${side(o.a)}.` : '';
+    return `<span class="tag ${c}" title="${esc(why)}">${l}</span>`;
   }
 
   /** Everything marked as applied in Amazon for this client, over all its bulk files. */
@@ -369,9 +414,10 @@
     const m = modal('Applied in Amazon', '<div class="empty small"><span class="spin"></span></div>', '<button class="btn" data-close>Close</button>');
     let list; try { list = await api('GET', `/api/clients/${S.client.id}/applied`); } catch (e) { $('.modal-b', m).innerHTML = `<p>${esc(e.message)}</p>`; return; }
     const val = (x, v) => (v === null || v === undefined || v === '' ? '' : x.u === '$' ? money(+v) : x.u === '%' ? v + '%' : esc(v));
-    const row = (x) => `<tr><td>${esc((CATS[x.y] || { label: x.y }).label)}</td><td class="name"><span class="trunc" style="max-width:230px" title="${esc(x.c)}">${esc(x.c)}</span>${x.g && x.g !== x.c ? `<small class="trunc" style="max-width:230px">${esc(x.g)}</small>` : ''}</td><td class="wrap"><b>${esc(x.t)}</b>${x.tt ? ` <span class="small muted">· ${esc(x.tt)}</span>` : ''}</td><td class="n">${val(x, x.f) ? `<span class="muted">${val(x, x.f)}</span> → ` : ''}<b>${val(x, x.v) || 'applied'}</b></td></tr>`;
+    const res = planOutcomes();
+    const row = (b) => (x) => `<tr><td>${esc((CATS[x.y] || { label: x.y }).label)}</td><td class="name"><span class="trunc" style="max-width:230px" title="${esc(x.c)}">${esc(x.c)}</span>${x.g && x.g !== x.c ? `<small class="trunc" style="max-width:230px">${esc(x.g)}</small>` : ''}</td><td class="wrap"><b>${esc(x.t)}</b>${x.tt ? ` <span class="small muted">· ${esc(x.tt)}</span>` : ''}</td><td class="n">${val(x, x.f) ? `<span class="muted">${val(x, x.f)}</span> → ` : ''}<b>${val(x, x.v) || 'applied'}</b></td><td>${resultTag(res.get(`${b.id}|${x.k}`)) || '<span class="muted">—</span>'}</td></tr>`;
     $('.modal-b', m).innerHTML = list.length ? list.map((b, i) => `<details class="hist" ${i ? '' : 'open'}><summary><b>${new Date(b.doneAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</b> · ${b.n} change${b.n === 1 ? '' : 's'} <span class="small muted">· from the bulk file uploaded ${new Date(b.uploadedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span></summary>
-      <div class="table-wrap"><table class="t"><thead><tr><th>Type</th><th>Campaign / ad group</th><th>Target</th><th class="n">Change</th></tr></thead><tbody>${b.items.map(row).join('')}</tbody></table></div></details>`).join('')
+      <div class="table-wrap"><table class="t"><thead><tr><th>Type</th><th>Campaign / ad group</th><th>Target</th><th class="n">Change</th><th>Result</th></tr></thead><tbody>${b.items.map(row(b)).join('')}</tbody></table></div></details>`).join('')
       : `<div class="empty"><h3>Nothing marked as done yet</h3><p>Download a bulk file, upload it in Amazon Ads, then press "Mark as done" in the Action Plan. Every upload is then listed here, also after your next bulk file.</p></div>`;
   }
 
@@ -410,7 +456,7 @@
   }
   function setTopbar(title) {
     $('#title').textContent = title;
-    $('#crumb').textContent = S.client ? S.client.name + (S.period ? ' · ' + (winLabel() || periodLabel(S.period)) : '') : 'PrimeAMZ';
+    $('#crumb').textContent = S.client ? S.client.name + (S.period ? ' · ' + (S.view === 'actions' ? 'what to change today' : winLabel() || periodLabel(S.period)) : '') : 'PrimeAMZ';
     $('#themeBtn').innerHTML = icon(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon');
     const n = S.result ? S.result.recs.filter((r) => r.selected && !r.infoOnly && !r.done).length : 0;
     $('#dlTopBtn').innerHTML = `${icon('download')} Bulk file${n ? ` (${n})` : ''}`;
@@ -423,13 +469,14 @@
     renderNav();
     const v = VIEWS.find((x) => x.id === S.view) || VIEWS[1];
     setTopbar(v.label);
+    $('#winSel').closest('.tsel').hidden = ['actions', 'upload', 'settings'].includes(S.view); // the plan has its own dates
     if (location.hash.slice(1) !== S.view) history.replaceState(null, '', '#' + S.view);
     const c = $('#content');
     const needsData = !['upload', 'settings', 'trends'].includes(S.view) || (S.view === 'trends' && !S.reports.length);
     if (!S.client) { c.innerHTML = emptyState('No client accounts yet', isAdmin() ? 'Create your first client, then upload a bulk file and a search term report.' : 'No client accounts have been set up yet.', isAdmin() ? '<button class="btn primary" data-act="new-client">+ Create client</button>' : ''); return; }
     if (needsData && !S.result) { c.innerHTML = emptyState(`No data for ${esc(S.client.name)} yet`, 'Upload the bulk file and Sponsored Products search term report for this period to see the analysis.', isAdmin() ? `<button class="btn primary" data-view-go="upload">${icon('upload')} Upload data</button>` : ''); return; }
     const fn = { overview: vOverview, actions: vActions, campaigns: vCampaigns, terms: vTerms, ngrams: vNgrams, placements: vPlacements, products: vProducts, brands: vBrands, trends: vTrends, report: vReport, upload: vUpload, settings: vSettings }[S.view];
-    c.innerHTML = (S.winNote && needsData && S.result ? `<div class="notice">${icon('info')}<span>${esc(S.winNote)}</span></div>` : '') + fn();
+    c.innerHTML = (S.winNote && needsData && S.result && S.view !== 'actions' ? `<div class="notice">${icon('info')}<span>${esc(S.winNote)}</span></div>` : '') + fn();
     const post = { overview: pOverview, actions: pActions, campaigns: pCampaigns, terms: pTerms, ngrams: pNgrams, trends: pTrends, report: pReport, upload: pUpload, settings: pSettings, placements: pPlacements, products: pProducts, brands: pBrands }[S.view];
     if (post) post();
   }
@@ -485,7 +532,11 @@
   function compareBase() {
     const r = S.result;
     if (r.window.mode === 'window') return S.prevWin ? { m: S.prevWin.m, label: `vs prior ${r.window.days} days`, noCtr: true } : null;
-    return S.prev && S.prev.summary ? { m: S.prev.summary, label: 'vs prior period' } : null;
+    if (!S.prev || !S.prev.summary) return null;
+    const n = r.period.start && r.period.end ? E.daysBetween(r.period.start, r.period.end) : 0; const o = S.prev.start && S.prev.end ? E.daysBetween(S.prev.start, S.prev.end) : 0;
+    if (!n || !o || n === o) return { m: S.prev.summary, label: 'vs prior period' };
+    const m = Object.assign({}, S.prev.summary); ['spend', 'sales', 'orders', 'clicks', 'impressions', 'units'].forEach((k) => { m[k] = (m[k] || 0) * n / o; }); // same number of days
+    return { m, label: `vs prior period (per ${n} days)` };
   }
   function kpiTiles(r, base, compact) {
     const m = r.total; const p = base ? base.m : null; const t = r.settings.targetAcos / 100; const mb = r.totalBulk || m;
@@ -535,9 +586,9 @@
       ${healthCard(r)}
     </div>
     <div class="grid g-main mt">
-      <div class="card"><div class="card-h"><h3>Campaign spend vs sales</h3><span class="spacer"></span>${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="card-b"><div class="chart-wrap" style="height:${Math.max(220, Math.min(r.campaigns.length, 12) * 46 + 40)}px"><canvas id="chCamp"></canvas></div></div></div>
+      <div class="card"><div class="card-h"><h3>Campaign spend vs sales</h3>${topCampaigns(r).length < r.campaigns.length ? `<span class="sub">top ${topCampaigns(r).length} of ${r.campaigns.length}</span>` : ''}<span class="spacer"></span>${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="card-b"><div class="chart-wrap" style="height:${Math.max(220, topCampaigns(r).length * 46 + 40)}px"><canvas id="chCamp"></canvas></div></div></div>
       <div class="card"><div class="card-h"><h3>Optimisation queue</h3><span class="sub">selected changes</span><span class="spacer"></span><a data-view-go="actions" style="cursor:pointer;font-weight:600;font-size:12.5px">Open →</a></div><div class="card-b">
-        <div class="opt-tiles">${['bid', 'harvest', 'negative', 'placement', 'budget', r.sb ? 'sbBid' : 'productAd'].map((k) => `<div class="opt-tile" data-go-cat="${k}"><b class="num">${k === 'sbBid' ? r.recs.filter((x) => x.sb && (x.selected || x.infoOnly)).length : catCounts[k] || 0}</b><span>${CATS[k].label}</span></div>`).join('')}</div>
+        <div class="opt-tiles">${['bid', 'harvest', 'negative', 'placement', 'budget', r.sb ? 'sbBid' : 'productAd'].map((k) => `<div class="opt-tile" data-go-cat="${k}"><b class="num">${k === 'sbBid' ? r.recs.filter((x) => x.sb && (x.selected || x.infoOnly)).length : catCounts[k] || 0}</b><span>${CATS[k].label}</span></div>`).join('')}</div>${queueNote(r)}
         <div style="margin-top:14px;padding:14px;border-radius:12px;background:var(--good-soft);color:var(--good-ink)"><div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em">Estimated waste cut</div><div style="font-size:24px;font-weight:800" class="num">${money(savingsOf(r.recs), 0)}<span style="font-size:13px;font-weight:600"> / 14 days</span></div><div class="small">Projected from this period's spend on the targets being cut.</div></div>
         ${isAdmin() ? `<button class="btn primary" style="width:100%;justify-content:center;margin-top:12px" data-act="download">${icon('download')} Download bulk file</button>` : ''}
       </div></div>
@@ -595,13 +646,22 @@
     lines.push(m.acos > t ? `Expected outcome: lower ACOS next period as wasted spend is cut, with sales held steady by the new Exact campaigns.` : `Expected outcome: more sales at a similar ACOS as budget shifts to the winning targets.`);
     return lines.join('\n');
   }
+  // the chart's height follows the bars it draws: a canvas for hundreds of campaigns is more than a browser can show
+  const topCampaigns = (r) => { const l = r.campaigns.filter((c) => c.m.spend > 0 || c.m.sales > 0); return (l.length ? l : r.campaigns).slice(0, 12); };
+  /** Why the queue is empty, in one line. */
+  function queueNote(r) {
+    if (r.recs.some((x) => x.selected && !x.infoOnly && !x.done)) return '';
+    const done = r.recs.filter((x) => x.done).length; const open = r.recs.length - done; const wait = S.plan ? S.plan.plan.waiting.length : 0;
+    const t = open ? `${open} suggestion${open === 1 ? '' : 's'}, none ticked` : done ? `All ${done} changes are done` : wait ? `${wait} change${wait === 1 ? '' : 's'} waiting for results` : 'Nothing to change today';
+    return `<p class="small muted" style="margin:12px 0 0">${t}. <a data-view-go="actions" style="cursor:pointer;font-weight:600">${open || done || wait ? 'Open the plan' : 'See why'} →</a></p>`;
+  }
   function pOverview() {
     const r = S.result; const base = chartBase();
     if (r.daily.length) {
       mkChart('chDaily', { type: 'line', data: { labels: r.daily.map((d) => fmtDate(d.date)), datasets: [lineDs('Sales', r.daily.map((d) => +d.sales.toFixed(2)), cssVar('--series-1')), lineDs('Spend', r.daily.map((d) => +d.spend.toFixed(2)), cssVar('--series-2'))] },
         options: Object.assign(base, { plugins: Object.assign(base.plugins, { tooltip: Object.assign(base.plugins.tooltip, { callbacks: { label: (c) => ` ${c.dataset.label}: ${money(c.parsed.y)}`, afterBody: (items) => { const d = r.daily[items[0].dataIndex]; return [`ACOS: ${d.sales ? pct(d.acos) : '—'}`, `Orders: ${d.orders.toFixed(0)}`]; } } }) }), scales: Object.assign(base.scales, { y: Object.assign(base.scales.y, { ticks: { callback: (v) => moneyTick(v) } }) }) }) });
     }
-    const cs = r.campaigns.slice(0, 12); const b2 = chartBase();
+    const cs = topCampaigns(r); const b2 = chartBase();
     mkChart('chCamp', { type: 'bar', data: { labels: cs.map((c) => c.name.length > 34 ? c.name.slice(0, 33) + '…' : c.name), datasets: [barDs('Sales', cs.map((c) => c.m.sales), cssVar('--series-1')), barDs('Spend', cs.map((c) => c.m.spend), cssVar('--series-2'))] },
       options: Object.assign(b2, { indexAxis: 'y', interaction: { mode: 'index', axis: 'y', intersect: false }, plugins: Object.assign(b2.plugins, { tooltip: Object.assign(b2.plugins.tooltip, { callbacks: { title: (it) => cs[it[0].dataIndex].name, label: (c) => ` ${c.dataset.label}: ${money(c.parsed.x)}`, afterBody: (it) => { const c = cs[it[0].dataIndex]; return [`ACOS: ${c.m.sales ? pct(c.m.acos) : 'no sales'}`, `Orders: ${c.m.orders}`]; } } }) }),
         scales: { x: { grid: { color: cssVar('--grid') }, border: { display: false }, beginAtZero: true, ticks: { callback: (v) => moneyTick(v) } }, y: { grid: { display: false }, border: { color: cssVar('--axis') } } } }) });
@@ -623,6 +683,7 @@
     const r = S.result; const sm = (m) => ({ spend: +m.spend.toFixed(2), sales: +m.sales.toFixed(2), orders: m.orders, clicks: m.clicks, impressions: m.impressions, acos: m.sales ? +(m.acos * 100).toFixed(1) : null, cpc: +m.cpc.toFixed(2), cvr: +(m.cvr * 100).toFixed(1) });
     return {
       client: S.client.name, period: { start: r.period.start, end: r.period.end, days: r.period.days }, currency: CUR, targetAcosPct: r.settings.targetAcos,
+      planBasis: S.plan.plan ? { resultsUpTo: S.plan.plan.spEnd || S.plan.plan.kwEnd || null, waitingForData: S.plan.plan.waiting.length, earlierChanges: [...planOutcomes().values()].reduce((a, o) => { a[o.r] = (a[o.r] || 0) + 1; return a; }, {}) } : null,
       analysisWindow: r.window.mode === 'window' ? { start: r.window.start, end: r.window.end, custom: !!r.window.custom, days: r.window.days, coveredDays: r.window.coveredDays, reports: r.window.reports, note: 'Search-term, target and campaign metrics are from the report history for this window; placements and products are from the bulk file.' } : 'upload period',
       totals: sm(r.total), comparedWith: compareBase() ? { label: compareBase().label, ...sm(E.derive(Object.assign(E.emptyM(), compareBase().m))) } : null, healthScore: r.health,
       weeklyTimeline: { note: 'Rows with kind "summary" are one total for a whole summary report range (no weekly split).', sponsoredProducts: weekly('sp').slice(-16).map((w) => ({ from: w.start, to: w.end, kind: w.kind, ...sm(w.m) })), sponsoredBrands: weekly('sb').slice(-16).map((w) => ({ from: w.start, to: w.end, kind: w.kind, ...sm(w.m) })) },
@@ -657,9 +718,10 @@
   }
   const prioTag = (p) => `<span class="tag ${p === 'high' ? 'crit' : p === 'medium' ? 'warn' : 'neutral'}">${p === 'high' ? icon('up') : ''}${p[0].toUpperCase() + p.slice(1)}</span>`;
   function vActions() {
-    const r = S.result; const all = r.recs;
+    const r = S.plan; const all = r.recs; const wait = r.plan.waiting;
     const nDone = all.filter((x) => x.done).length;
-    if (!nDone && S.ui.done === 'done') S.ui.done = 'open';
+    if ((!nDone && S.ui.done === 'done') || (!wait.length && S.ui.done === 'wait')) S.ui.done = 'open';
+    const onWait = S.ui.done === 'wait';
     const inState = all.filter((x) => S.ui.done === 'all' || (S.ui.done === 'done') === !!x.done);
     const counts = {}; inState.forEach((x) => { const k = viewCat(x); counts[k] = (counts[k] || 0) + 1; });
     const list = filteredRecs();
@@ -682,21 +744,21 @@
       <td>${changeCell(x)}</td>
       <td class="n">${x.impact.type === 'savings' && x.impact.value > 0 ? `<span class="tag good">−${money(x.impact.value, 0)}</span>` : x.impact.type === 'growth' ? '<span class="tag info">Growth</span>' : '<span class="muted">—</span>'}</td></tr>`;
     const sel = all.filter((x) => x.selected && !x.infoOnly && !x.done);
-    return `${dataBasis()}${doneBar()}${brandNotice()}
-    <div class="cat-chips">
+    return `${planBasis()}${planNotices()}${doneBar()}${brandNotice()}
+    <div class="cat-chips" ${onWait ? 'hidden' : ''}>
       <div class="cat-chip ${S.ui.cat === 'all' ? 'on' : ''}" data-cat="all"><div class="ic">${icon('actions')}</div><div><b class="num">${inState.length}</b><span>${S.ui.done === 'done' ? 'Done in Amazon' : S.ui.done === 'open' && nDone ? 'Still open' : 'All recommendations'}</span></div></div>
       ${Object.keys(CATS).filter((k) => counts[k]).map((k) => `<div class="cat-chip ${S.ui.cat === k ? 'on' : ''}" data-cat="${k}"><div class="ic">${icon(CATS[k].icon)}</div><div><b class="num">${counts[k]}</b><span>${CATS[k].label}</span></div></div>`).join('')}
     </div>
     <div class="toolbar">
-      ${nDone ? `<div class="seg">${[['open', 'Open'], ['done', 'Done'], ['all', 'All']].map(([k, l]) => `<button class="${S.ui.done === k ? 'on' : ''}" data-done-tab="${k}">${l}<span class="c">${k === 'open' ? all.length - nDone : k === 'done' ? nDone : all.length}</span></button>`).join('')}</div>` : ''}
-      <div class="seg">${['all', 'high', 'medium', 'low'].map((p) => `<button class="${S.ui.prio === p ? 'on' : ''}" data-prio="${p}">${p === 'all' ? 'All priorities' : p[0].toUpperCase() + p.slice(1)}<span class="c">${p === 'all' ? inState.length : inState.filter((x) => x.priority === p).length}</span></button>`).join('')}</div>
-      <div class="search">${icon('terms')}<input class="input" id="recQ" placeholder="Search target, campaign…" value="${esc(S.ui.q)}"></div>
-      ${admin && S.ui.done !== 'done' ? `<label class="small" style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" class="cb" id="selOnly" ${S.ui.selOnly ? 'checked' : ''}> Selected only</label>` : ''}
+      ${nDone || wait.length ? `<div class="seg">${[['open', 'Open'], nDone && ['done', 'Done'], wait.length && ['wait', 'Waiting'], nDone && ['all', 'All']].filter(Boolean).map(([k, l]) => `<button class="${S.ui.done === k ? 'on' : ''}" data-done-tab="${k}" ${k === 'wait' ? 'title="Changed recently: the new value needs some results before it is changed again"' : ''}>${l}<span class="c">${k === 'open' ? all.length - nDone : k === 'done' ? nDone : k === 'wait' ? wait.length : all.length}</span></button>`).join('')}</div>` : ''}
+      ${onWait ? '' : `<div class="seg">${['all', 'high', 'medium', 'low'].map((p) => `<button class="${S.ui.prio === p ? 'on' : ''}" data-prio="${p}">${p === 'all' ? 'All priorities' : p[0].toUpperCase() + p.slice(1)}<span class="c">${p === 'all' ? inState.length : inState.filter((x) => x.priority === p).length}</span></button>`).join('')}</div>
+      <div class="search">${icon('terms')}<input class="input" id="recQ" placeholder="Search target, campaign…" value="${esc(S.ui.q)}"></div>`}
+      ${admin && S.ui.done !== 'done' && !onWait ? `<label class="small" style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" class="cb" id="selOnly" ${S.ui.selOnly ? 'checked' : ''}> Selected only</label>` : ''}
       <span class="spacer"></span>
-      ${admin && S.ui.done !== 'done' ? `<button class="btn sm" data-act="sel-prio">Reset to recommended</button><button class="btn sm ghost" data-act="sel-none">Clear all</button>` : ''}
+      ${admin && S.ui.done !== 'done' && !onWait ? `<button class="btn sm" data-act="sel-prio">Reset to recommended</button><button class="btn sm ghost" data-act="sel-none">Clear all</button>` : ''}
     </div>
-    ${all.length ? '' : emptyPlanWhy()}
-    <div class="card">${table('recs', cols, list, { rowHtml, empty: all.length ? 'No recommendations match these filters.' : 'No recommendations for this data. See the check above.' })}</div>
+    ${all.length || wait.length ? '' : emptyPlanWhy()}
+    <div class="card">${onWait ? waitTable(wait) : table('recs', cols, list, { rowHtml, empty: all.length ? 'No recommendations match these filters.' : 'No recommendations for this data. See the check above.' })}</div>
     <div class="sticky-bar">
       <div class="stat"><b class="num">${sel.length}</b><span>changes selected</span></div><div class="sep"></div>
       <div class="stat"><b class="num">${money(savingsOf(all), 0)}</b><span>est. waste cut / 14 days</span></div><div class="sep"></div>
@@ -709,60 +771,54 @@
   }
   /** When the plan is empty, say why: the usual causes are paused campaigns or reports that don't match the bulk file. */
   function emptyPlanWhy() {
-    const d = S.result.diag; if (!d) return '';
+    const d = S.plan.diag; if (!d) return '';
     const items = []; let cause = '';
     const st = Object.entries(d.campaignStates).map(([k, n]) => `${n} ${k}`).join(', ');
     items.push([d.campaigns > 0, `Bulk file: ${d.campaigns} Sponsored Products campaign${d.campaigns === 1 ? '' : 's'}${st ? ` (${st})` : ''}`]);
-    items.push([d.enabledCampaigns > 0, `${d.enabledCampaigns} enabled campaign${d.enabledCampaigns === 1 ? '' : 's'}, ${d.targetsWithBid} enabled keywords / targets with a bid`]);
+    items.push([d.liveTargets > 0, `${d.enabledCampaigns} enabled campaign${d.enabledCampaigns === 1 ? '' : 's'}, ${int(d.liveTargets)} keywords / targets running in them`]);
     items.push([d.bulkClicks > 0 || d.termClicks > 0, `Performance: ${int(d.bulkClicks)} clicks in the bulk file, ${int(d.termClicks)} clicks in the search term reports`]);
     items.push([!d.terms || d.termsMatched / d.terms >= 0.5, `Search terms: ${int(d.terms)}, of which ${int(d.termsMatched)} match a campaign and ad group in the bulk file`]);
     if (d.termsOff) items.push([d.termsOff < d.terms / 2, `${int(d.termsOff)} of them belong to paused or archived campaigns or ad groups, where no changes are suggested`]);
     if (!d.campaigns) cause = 'The bulk file has no Sponsored Products campaigns. Download it again in Amazon Ads → Bulk operations with "Sponsored Products" ticked.';
     else if (!d.enabledCampaigns) cause = 'Every campaign in this bulk file is paused or archived, and changes are only suggested for enabled campaigns. Check that this is a recent bulk file from the right account (marketplace), with enabled campaigns included.';
-    else if (d.bulkClicks === 0 && d.termClicks === 0) cause = 'The bulk file and reports have no clicks for these dates. In Amazon Ads → Bulk operations, pick a date range (e.g. last 30 days) so performance columns are filled, and check the Data window in the top bar.';
+    else if (d.targetsWithBid && !d.liveTargets) cause = 'The ad groups of the enabled campaigns are paused or archived, and changes are only suggested where ads are running.';
+    else if (d.bulkClicks === 0 && d.termClicks === 0) cause = 'The bulk file and reports have no clicks for these dates. In Amazon Ads → Bulk operations, pick a date range (e.g. last 30 days) so performance columns are filled.';
     else if (d.terms && d.termsMatched / d.terms < 0.5) cause = `Most search terms belong to campaigns that are not in this bulk file${d.unmatchedCampaigns.length ? `, e.g. "${esc(d.unmatchedCampaigns[0].name)}"` : ''}. The reports and the bulk file are probably from different accounts or marketplaces (e.g. US reports with a CA bulk file).`;
-    else cause = 'The data looks complete, and every campaign is within the rules: nothing needs to change for these dates. Try a longer Data window in the top bar.';
+    else cause = 'The data looks complete, and every campaign is within the rules: nothing needs to change today. Upload a new bulk file and reports next week.';
     return `<div class="card why"><div class="card-h"><h3>${icon('info').replace('<svg', '<svg width="16" height="16" style="color:var(--brand)"')} Why there are no recommendations</h3></div><div class="card-b">
       <ul class="why-list">${items.map(([good, t]) => `<li class="${good ? 'ok' : 'bad'}">${icon(good ? 'check' : 'alert')}<span>${t}</span></li>`).join('')}</ul>
       <p style="margin:12px 0 0"><b>Most likely:</b> ${cause}</p>
       ${d.unmatchedCampaigns.length && d.termsMatched / Math.max(d.terms, 1) < 0.5 ? `<p class="small muted" style="margin:8px 0 0">Report campaigns not found in the bulk file: ${d.unmatchedCampaigns.map((u) => `"${esc(u.name)}"`).join(', ')}. Bulk file campaigns: ${d.bulkCampaignNames.map((n) => `"${esc(n)}"`).join(', ')}${d.campaigns > 5 ? '…' : ''}.</p>` : ''}
     </div></div>`;
   }
-  /** One short line on the dates the plan is based on (full detail in the tooltip, for the team). */
-  function dataBasis() {
-    const r = S.result; const w = r.window; const p = S.period;
-    let dates; let note = ''; let detail; let action = '';
-    if (w.mode === 'window') {
-      dates = `${fmtDate(w.start)} – ${fmtDateY(w.end)}`;
-      note = w.custom ? `${w.days} days` : `Last ${w.days} days`;
-      if (w.coveredDays < w.days) note += ` · ${w.coveredDays} of ${w.days} days with reports`;
-      const used = (w.used || []).map((u) => { const m = S.reports.find((x) => x.id === u.id); return m ? `${fmtDate(m.start)} – ${fmtDate(m.end)}${u.days < m.days ? ` (${u.days} of ${m.days} days used)` : ''}` : ''; }).filter(Boolean);
-      detail = `Search term reports: ${used.join(', ')}. Overlapping days are counted once.${r.targetingHistory ? ' Keyword and target bids use the Targeting report history for these days.' : ''}${S.sbMeta ? ` Sponsored Brands: ${S.sbMeta.coveredDays} of ${S.sbMeta.days} days.` : ''} Bids, budgets and IDs come from the bulk file of ${periodLabel(p)}.`;
-      // a summary report has one total per search term for its whole range: a shorter window can only be an estimate
-      const cut = (w.used || []).some((u) => { const m = S.reports.find((x) => x.id === u.id); return m && (u.granularity || m.granularity) === 'summary' && u.days < m.days; });
-      if (cut) {
-        note += ' · estimated';
-        detail += ` A summary report covers more days than this window, so its totals are split evenly by day: figures will not match Amazon exactly. For exact numbers, download search term reports with Time unit: Daily.`;
-      }
-    } else {
-      dates = r.period.start ? `${fmtDate(r.period.start)} – ${fmtDateY(r.period.end)}` : periodLabel(p);
-      note = 'Upload period';
-      detail = S.addedSt ? `Search terms come from the reports added to the history for these dates (${S.addedSt.coveredDays} of ${S.addedSt.days} days). Bids, budgets and IDs come from the bulk file.` : `Only this period's search term report is used. Bids, budgets and IDs come from its bulk file.`;
-      if (S.addedSt && S.addedSt.coveredDays < S.addedSt.days) note += ` · ${S.addedSt.coveredDays} of ${S.addedSt.days} days with reports`;
-      const sp = S.reports.filter((x) => x.type === 'sp'); const rg = historyRange('sp');
-      const pS = r.period.start || ''; const pE = r.period.end || '';
-      if (isAdmin() && pE && rg && sp.some((x) => x.start < pS || x.end > pE)) {
-        const need = E.daysBetween(rg.start < pS ? rg.start : pS, pE);
-        const best = [30, 60, 90].find((d) => d >= Math.min(need, 90)) || 30;
-        detail += ` More report history is available: a longer window makes harvests and negatives more certain.`;
-        action = `<button class="btn sm" data-act="use-window" data-days="${best}" title="Include earlier reports: more data makes harvests and negatives more certain">Use last ${best} days</button>`;
-      }
-    }
-    return `<div class="basis" title="${esc(detail)}">${icon('calendar')}<span><b>Data: ${esc(dates)}</b><span class="basis-note">${esc(note)}</span></span>${action}</div>`;
+  /** One short line on what the plan is based on (detail in the tooltip). */
+  const uploadDay = (p) => new Date(p.uploadedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  function planBasis() {
+    const r = S.plan; const p = r.plan; const end = p.spEnd || p.kwEnd || r.period.end; const w = r.window; const set = r.settings;
+    const detail = `Negatives and new keywords: search terms of the last ${set.planDays} days (${w.coveredDays || r.period.days} days with reports). Bids: results since their last change when there are enough, else the last ${set.planBidDays} or ${set.planDays} days. ${p.left ? `The newest ${p.left} days are left out because Amazon is still adding their sales. ` : ''}Placements, products and current values: the bulk file. The date menu on other pages does not change this plan.`;
+    return `<div class="basis" title="${esc(detail)}">${icon('calendar')}<span><b>Plan for the bulk file of ${esc(uploadDay(S.period))}</b><span class="basis-note">${end ? `results up to ${fmtDateY(end)}` : ''}${p.left ? ` · newest ${p.left} day${p.left === 1 ? '' : 's'} left out` : ''}</span></span></div>`;
   }
+  /** Is this plan still safe to apply? Old bulk file, not the latest one, or reports that stop long before it. */
+  function planNotices() {
+    if (!isAdmin()) return ''; const out = []; const p = S.period; const box = (t) => `<div class="notice">${icon('alert')}<span>${t}</span></div>`;
+    if (!latestPeriod()) return box(`<b>This is an older upload.</b> Bids may have changed since. <button class="linkish" data-open-latest>Open the latest plan</button>`);
+    const made = +((String((p.files && p.files.bulk) || '').match(/-(1[5-9]\d{11})(?=\D|$)/) || [])[1] || 0); // Amazon puts the download time in the file name
+    const age = Math.floor((Date.now() - Math.min(+new Date(p.uploadedAt), made || Infinity)) / 86400000);
+    if (age >= 8) out.push(box(`<b>This bulk file is ${age} days old.</b> Upload a new one first, so changes start from today's bids.`));
+    const sp = historyRange('sp'); const up = isoDay(p.uploadedAt); const gap = sp ? E.daysBetween(sp.end, up) - 1 : 0;
+    if (sp && gap > 14 && !(p.bulk.embeddedST && p.bulk.embeddedST.length)) out.push(box(`<b>The newest search term report ends ${fmtDateY(sp.end)}.</b> Add a newer one for this week's negatives and new keywords.`));
+    return out.join('');
+  }
+  const waitTable = (list) => table('wait', [
+    { k: 'cat', label: 'Type', sv: (x) => x.category, f: (x) => `<span class="tag brand">${icon(CATS[x.category].icon)}${CATS[x.category].label}</span>` },
+    { k: 'camp', label: 'Campaign / ad group', sv: (x) => x.campaignName, f: (x) => `<b class="trunc" style="max-width:240px">${esc(x.campaignName)}</b>${x.adGroupName && x.adGroupName !== x.campaignName ? `<small class="trunc muted" style="max-width:240px">${esc(x.adGroupName)}</small>` : ''}` },
+    { k: 't', label: 'Target', sv: (x) => String(x.target), f: (x) => `<b>${esc(x.target)}</b> <span class="small muted">· ${esc(x.targetType)}</span>` },
+    { k: 'c', label: 'Last change', n: true, sv: (x) => x.since, f: (x) => { const v = (y) => (x.unit === '%' ? y + '%' : money(+y)); return `${x.from !== null && x.from !== undefined && x.from !== '' ? `<span class="muted">${v(x.from)}</span> → ` : ''}<b>${v(x.value)}</b><small class="muted">${fmtDateY(x.since)}</small>`; } },
+    { k: 'w', label: 'Waiting for', sv: (x) => x.days, f: (x) => (x.needClicks ? `${x.clicks} of ${x.needClicks} clicks<small class="muted">day ${x.days} of at most ${x.needDays}</small>` : `day ${x.days} of ${x.needDays}`) },
+  ], list, { empty: 'Nothing is waiting.' });
   function brandNotice() {
     if (!isAdmin()) return '';
-    const r = S.result; const s = r.settings; const prot = r.protectedTerms || [];
+    const r = S.plan; const s = r.settings; const prot = r.protectedTerms || [];
     const has = String(s.brandTerms || '').trim();
     const chips = (r.brandCandidates || []).map((t) => `<button class="chip-btn" data-act="add-brand" data-term="${esc(t)}">+ ${esc(t)}</button>`).join('');
     if (!has) {
@@ -786,6 +842,7 @@
     $$('[data-prio]').forEach((el) => el.addEventListener('click', () => { S.ui.prio = el.dataset.prio; rerenderView(); }));
     $$('[data-done-tab]').forEach((el) => el.addEventListener('click', () => { S.ui.done = el.dataset.doneTab; S.ui.cat = 'all'; rerenderView(); }));
     $$('[data-undo-batch]').forEach((el) => el.addEventListener('click', () => { if (confirm('Open these changes again? Use this if Amazon reported errors and the upload did not go through.')) undoBatch(el.dataset.undoBatch); }));
+    const ol = $('[data-open-latest]'); if (ol) ol.addEventListener('click', async () => { await selectPeriod(S.periods[0].id); render(); });
     $$('[data-undo-one]').forEach((el) => el.addEventListener('click', () => undoOne(el.dataset.undoOne)));
     const q = $('#recQ'); if (q) q.addEventListener('input', debounce(() => { S.ui.q = q.value; rerenderView(); $('#recQ').focus(); const v = $('#recQ').value; $('#recQ').setSelectionRange(v.length, v.length); }, 250));
     const so = $('#selOnly'); if (so) so.addEventListener('change', () => { S.ui.selOnly = so.checked; rerenderView(); });
@@ -806,12 +863,13 @@
   function fileSafe(s) { return String(s).replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, ''); }
   async function downloadBulk() {
     const sel = selectedForBulk(); if (!sel.length) { toast('Select at least one change first', true); return; }
-    const out = E.buildBulkRows(S.result, sel);
+    if (!latestPeriod() && !confirm(`This plan is for an older bulk file (${uploadDay(S.period)}). Bids may have changed since, and this file would set them back.\n\nDownload it anyway?`)) return;
+    const out = E.buildBulkRows(S.plan, sel);
     if (!out.total) { toast('The selected changes have no bulk rows to write', true); return; }
     const wb = E.bulkWorkbook(XLSX, out);
     const chk = E.checkBulkFile(XLSX, wb, 'bulk');
     if (!chk.ok) { toast('The bulk file did not pass the pre-upload check: ' + (chk.errors[0] || 'no changes'), true); return; }
-    const name = `PrimeAMZ_Bulk_${fileSafe(S.client.name)}_${(S.result.period.end || new Date().toISOString().slice(0, 10)).replace(/-/g, '')}.xlsx`;
+    const name = `PrimeAMZ_Bulk_${fileSafe(S.client.name)}_${isoDay(new Date()).replace(/-/g, '')}.xlsx`;
     XLSX.writeFile(wb, name);
     toast(`Saved ${name} (${out.total} rows, checked). Upload this file, not a report, in Amazon Ads → Bulk operations.`);
     // remember what went into this file, so it can be marked done once Amazon has processed it
@@ -819,10 +877,10 @@
     S.period.pending = pending; if (S.view === 'actions') rerenderView();
     await flushDecisions();
     try { await api('PATCH', `/api/clients/${S.client.id}/periods/${S.period.id}`, { pending }); } catch { /* non-critical */ }
-    try { await api('PATCH', `/api/clients/${S.client.id}/periods/${S.period.id}`, { applied: { at: new Date().toISOString(), rows: out.total, changes: sel.length, window: S.result.window.mode === 'window' ? S.result.window.days : 0 } }); } catch { /* non-critical */ }
+    try { await api('PATCH', `/api/clients/${S.client.id}/periods/${S.period.id}`, { applied: { at: new Date().toISOString(), rows: out.total, changes: sel.length } }); } catch { /* non-critical */ }
   }
   function previewBulk() {
-    const sel = selectedForBulk(); const out = E.buildBulkRows(S.result, sel);
+    const sel = selectedForBulk(); const out = E.buildBulkRows(S.plan, sel);
     const allRows = out.sheets.flatMap((sh) => sh.rows.map((o) => Object.assign({ _sheet: sh.name }, o)));
     const multi = out.sheets.filter((sh) => sh.rows.length).length > 1;
     const show = (multi ? ['Product'] : []).concat(['Entity', 'Operation', 'Campaign ID', 'Ad Group ID', 'Keyword ID', 'Product Targeting ID', 'Campaign Name', 'Ad Group Name', 'State', 'Daily Budget', 'SKU', 'Ad Group Default Bid', 'Bid', 'Keyword Text', 'Match Type', 'Bidding Strategy', 'Placement', 'Percentage', 'Product Targeting Expression']).filter((h) => out.sheets.some((sh) => sh.headers.some((x) => x.toLowerCase() === h.toLowerCase())));
@@ -864,7 +922,7 @@
       <td class="name"><span class="trunc" style="max-width:250px" title="${esc(c.name)}">${S.ui.openCamp === c.id ? '▾' : '▸'} ${esc(c.name)}</span><small>${c.state !== 'enabled' ? `<span class="tag neutral">${esc(c.state)}</span> ` : ''}${esc(c.targetingType)} · ${esc(c.strategy)}${c.portfolio ? ' · ' + esc(c.portfolio) : ''}</small></td>
       <td class="n">${money(c.budget, 0)}</td>
       <td><div class="util"><div class="meter"><span style="width:${Math.min(100, c.util * 100)}%;background:${c.util >= r.settings.budgetCapUtil / 100 ? 'var(--serious)' : 'var(--series-1)'}"></span></div><small class="num">${pct(c.util, 0)}</small></div>${c.cappedDays ? `<div class="small muted">${c.cappedDays}/${r.period.coveredDays} days capped</div>` : ''}</td>
-      <td class="n">${money(c.m.spend)}</td><td class="n">${money(c.m.sales)}</td><td class="n">${acosHtml(c.m)}</td><td class="n">${c.m.roas.toFixed(2)}</td>
+      <td class="n">${money(c.m.spend)}</td><td class="n">${money(c.m.sales)}</td><td class="n">${acosHtml(c.m)}${Math.abs(c.target * 100 - r.settings.targetAcos) > 0.05 ? `<div class="small muted">target ${+(c.target * 100).toFixed(1)}%</div>` : ''}</td><td class="n">${c.m.roas.toFixed(2)}</td>
       <td class="n">${int(c.m.orders)}</td><td class="n">${pct(c.mBulk.ctr, 2)}</td><td class="n">${pct(c.m.cvr)}</td><td class="n">${money(c.m.cpc)}</td>
       <td class="n">${c.recCount ? `<span class="tag brand">${c.recCount}</span>` : '<span class="muted">—</span>'}</td></tr>
       ${S.ui.openCamp === c.id ? `<tr class="expand"><td colspan="12">${campDetail(c)}</td></tr>` : ''}`;
@@ -991,9 +1049,10 @@
       { k: 'aov', label: 'AOV', n: true, sv: (p) => p.m.aov, f: (p) => (p.m.orders ? money(p.m.aov) : '—') },
       { k: 'cpc', label: 'Avg. CPC', n: true, sv: (p) => p.m.cpc, f: (p) => money(p.m.cpc) },
       { k: 'be', label: 'Max CPC at target', n: true, sv: (p) => p.breakEvenCpc, f: (p) => (p.m.orders ? `<b>${money(p.breakEvenCpc)}</b>` : '—') },
+      ...(r.products.some((p) => p.margin) ? [{ k: 'pf', label: 'Profit after ads', n: true, sv: (p) => (p.profit === null ? -1e9 : p.profit), f: (p) => (p.profit === null ? '<span class="muted">—</span>' : `<b style="color:var(--${p.profit >= 0 ? 'good' : 'crit'})">${money(p.profit)}</b><div class="small muted">${pct(p.margin, 0)} margin</div>`) }] : []),
       { k: 'st', label: 'Economics', f: (p) => (!p.m.orders ? (p.m.spend > 0 ? '<span class="tag warn">No orders yet</span>' : '<span class="muted">—</span>') : p.m.cpc > p.breakEvenCpc * 1.2 ? `<span class="tag crit">${icon('alert')}CPC ${money(p.m.cpc - p.breakEvenCpc)} too high</span>` : p.m.cpc < p.breakEvenCpc * 0.8 ? '<span class="tag good">Room to scale</span>' : '<span class="tag info">On target</span>') },
     ];
-    return `<div class="card"><div class="card-h"><h3>Advertised products</h3><span class="sub">"Max CPC at target" = AOV x target ACOS x conversion rate: the most a click can cost while staying at ${r.settings.targetAcos}% ACOS.</span></div><div class="card-b" style="padding:12px 0 0">${table('prods', cols, r.products, { sortKey: 's' })}</div></div>
+    return `<div class="card"><div class="card-h"><h3>Advertised products</h3><span class="sub">"Max CPC at target" = AOV x target ACOS x conversion rate: the most a click can cost while staying at target.</span></div><div class="card-b" style="padding:12px 0 0">${table('prods', cols, r.products, { sortKey: 's' })}</div></div>
       <div class="card mt"><div class="card-h"><h3>Spend vs sales by product</h3><span class="spacer"></span>${legend([['Sales', cssVar('--series-1')], ['Spend', cssVar('--series-2')]])}</div><div class="card-b"><div class="chart-wrap"><canvas id="chProd"></canvas></div></div></div>`;
   }
   function pProducts() {
@@ -1253,13 +1312,13 @@
           <div class="field"><label>End date</label><input class="input" type="date" id="upEnd" value="${esc(upEnd)}"></div>
         </div>
         <div style="display:flex;gap:10px;margin-top:18px;align-items:center"><button class="btn primary" id="upGo" ${u.bulk ? '' : 'disabled'}>${icon('sparkle')} Analyze & save period</button>${u.bulk || u.st || u.sb || u.tg ? '<button class="btn ghost" id="upReset">Clear</button>' : ''}<span class="small muted">${u.bulk ? '' : 'Add the bulk file to continue.'}</span></div>`;
-      side = `<div class="card"><div class="card-h"><h3>Every 14 days</h3></div><div class="card-b"><ol class="steps">
-        <li>In Amazon Ads, go to Bulk operations. Choose the last 14 days, tick "Sponsored Products", "Sponsored Brands" and "Search term data", and download.</li>
-        <li>In Amazon Ads → Reporting, create the Search term report and the Targeting report for the same days. The older Sponsored Products search term and Sponsored Brands keyword reports also work.</li>
-        <li>Drop the files here and press Analyze. Files are read in your browser. Only the parsed data is stored, per client.</li>
-        <li>Review the Action Plan, adjust any values, then download the bulk file.</li>
-        <li>Upload it in Amazon Ads → Bulk operations → Upload. Check the processing report for errors.</li>
-      </ol><p class="small muted" style="margin-top:14px">Files are detected automatically: drop them in any box. The two reports also go into the report history.</p></div></div>`;
+      side = `<div class="card"><div class="card-h"><h3>Every week</h3></div><div class="card-b"><ol class="steps">
+        <li>Amazon Ads → Bulk operations: choose the last 14 days, tick "Sponsored Products", "Sponsored Brands" and "Search term data", and download.</li>
+        <li>Amazon Ads → Reporting: download the Search term report and the Targeting report for the <b>last 30 days</b>, with Time unit <b>Daily</b>. The repeated days are counted once and pick up late sales.</li>
+        <li>Drop the files here and press Analyze.</li>
+        <li>Review the Action Plan and download the bulk file.</li>
+        <li>Upload it in Amazon Ads → Bulk operations. When Amazon has processed it, press <b>Mark as done</b>: next week's plan then waits for results and learns from them.</li>
+      </ol><p class="small muted" style="margin-top:14px">Files are detected automatically: drop them in any box.</p></div></div>`;
     } else {
       const rows = u.staged.map((f, i) => { const m = sumSpend(f.rows); const ov = S.reports.filter((r) => r.type === typeOf(f.kind) && overlaps(r, f.startDate, f.endDate)).length;
         return `<tr><td><span class="tag ${f.kind === 'sb' ? 'info' : f.kind === 'tg' ? 'good' : 'brand'}">${REPORT_LABEL[typeOf(f.kind)]}</span>${f.format === 'unified' ? ' <span class="tag neutral" title="Amazon\'s new combined Search term report">new format</span>' : ''}<small class="trunc muted" style="max-width:280px">${esc(f.fileName)}</small></td><td>${fmtDate(f.startDate)} – ${fmtDateY(f.endDate)}<small class="muted">${E.daysBetween(f.startDate, f.endDate)} days</small></td><td class="n">${int(f.rows.length)}</td><td class="n">${money(m.spend)}</td><td class="n">${money(m.sales)}</td><td>${ov ? `<span class="tag warn" title="Days covered twice are counted once: a daily report beats a summary, a shorter report beats a longer one, then the newest upload wins">Overlaps ${ov} report${ov > 1 ? 's' : ''}</span>` : '<span class="tag good">New dates</span>'}</td><td><button class="btn sm ghost" data-unstage="${i}" aria-label="Remove">✕</button></td></tr>`; }).join('');
@@ -1268,7 +1327,7 @@
         <div style="display:flex;gap:10px;margin-top:16px;align-items:center"><button class="btn primary" id="repGo">${icon('upload')} Add ${u.staged.length} report${u.staged.length > 1 ? 's' : ''} to history</button><button class="btn ghost" id="repReset">Clear</button></div>` : ''}`;
       side = `<div class="card"><div class="card-h"><h3>How past reports are used</h3></div><div class="card-b"><ol class="steps">
         <li>Upload as many past reports as you have. Each one is stored by date in this client's report history.</li>
-        <li>Pick Last 7, 14, 30, 60 or 90 days in the top bar. The search terms, target bids, budgets, Sponsored Brands keywords and AI summaries then use every report in that window.</li>
+        <li>The Action Plan uses the last 60 days of them on its own. For charts and tables, pick the dates in the top bar.</li>
         <li>Overlapping dates are never counted twice. Each day is taken from one report: daily rows first, then the shorter report, then the newest upload. A monthly report that overlaps a 14-day report has that report's numbers subtracted, search term by search term, and keeps only the rest.</li>
         <li>The bulk file still comes from the latest full review: its IDs and current bids are what the changes are written against.</li>
       </ol></div></div>`;
@@ -1303,7 +1362,7 @@
   async function readFile(file, quiet) {
     try {
       const buf = await file.arrayBuffer();
-      const wb = XLSX.read(buf, { type: 'array', cellDates: true });
+      const wb = E.readBook(XLSX, new Uint8Array(buf), file.name);
       const parsed = E.parseWorkbook(XLSX, wb, file.name);
       const u = S.upload;
       if (parsed.format === 'unified' && parsed.kind === 'st') return addUnified(parsed, file.name, quiet);
@@ -1331,9 +1390,29 @@
     if (!other) toast(`New Amazon search term report detected: ${int(sp.rows.length)} Sponsored Products rows${sb ? `, ${int(sb.rows.length)} Sponsored Brands rows` : ''}${parsed.account ? ` · ${parsed.account}` : ''}`);
     if (!quiet) rerenderView();
   }
+  /**
+   * Is a file from another account? Compares its campaigns with this client's earlier bulk files and with the
+   * other clients'. Returns a question to confirm, or '' when it fits.
+   */
+  async function accountDoubt(what, list) {
+    const camps = (k) => [...new Set(list.map((x) => x[k]).filter(Boolean))]; const ids = camps('campaignId'); const names = camps('campaignName'); if (!ids.length && !names.length) return '';
+    let m; try { m = await api('POST', `/api/clients/${S.client.id}/match`, { ids, names }); } catch { return ''; }
+    const elsewhere = m.other && m.other.shared > m.shared; const none = m.known > 0 && m.shared === 0;
+    if (!m.total || !(none || (elsewhere && m.shared < m.total * 0.5))) return '';
+    return `This ${what} looks like it is from another account.\n\n${m.known ? `${m.shared || 'None'} of its ${m.total} campaigns ${m.shared === 1 ? 'is' : 'are'} in ${S.client.name}'s earlier bulk files` : `${S.client.name} has no bulk file yet`}${m.other ? `, and ${m.other.shared} ${m.other.shared === 1 ? 'is' : 'are'} in ${m.other.name}` : ''}.\n\nAdd it to ${S.client.name} anyway?`;
+  }
   async function savePeriod() {
     const u = S.upload; const btn = $('#upGo'); btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Analyzing…';
     try {
+      const camps = u.bulk.entities.concat((u.bulk.sb && u.bulk.sb.entities) || []).filter((e) => e.entity === 'Campaign');
+      let doubt = await accountDoubt('bulk file', camps);
+      // the reports against the bulk file they come with
+      const nk = (x) => String(x || '').trim().toLowerCase(); const inBulk = new Set(camps.flatMap((e) => ['#' + e.campaignId, nk(e.campaignName)]));
+      [['search term report', u.st], ['Sponsored Brands report', u.bulk.sb && u.bulk.sb.entities.length ? u.sb : null], ['Targeting report', u.tg]].forEach(([l, f]) => {
+        if (doubt || !f || !f.rows.length) return; const names = [...new Set(f.rows.filter((r) => !r.sb || (u.bulk.sb && u.bulk.sb.entities.length)).map((r) => r.campaignName))];
+        if (names.length && !f.rows.some((r) => inBulk.has('#' + r.campaignId) || inBulk.has(nk(r.campaignName)))) doubt = `The ${l} and the bulk file don't belong together: none of its ${names.length} campaigns are in the bulk file. They are probably from different accounts (e.g. US and CA).\n\nSave them anyway?`;
+      });
+      if (doubt && !confirm(doubt)) { btn.disabled = false; btn.innerHTML = `${icon('sparkle')} Analyze & save period`; return; }
       const settings = Object.assign({}, E.DEFAULT_SETTINGS, S.client.settings || {});
       const res = E.analyze({ bulk: u.bulk, st: u.st || null, settings });
       const m = res.total;
@@ -1352,13 +1431,14 @@
     let ok = 0;
     try {
       while (S.upload.staged.length) {
-        const f = S.upload.staged[0];
+        const f = S.upload.staged[0]; const doubt = await accountDoubt(`report (${f.fileName})`, f.rows);
+        if (doubt && !confirm(doubt)) { S.upload.staged.shift(); continue; }
         await api('POST', `/api/clients/${S.client.id}/reports`, { type: typeOf(f.kind), fileName: f.fileName, start: f.startDate, end: f.endDate, currency: f.currency, format: f.format, account: f.account, rows: f.rows });
         S.upload.staged.shift(); ok++;
       }
     } catch (e) { toast(e.message, true); }
     try { await refreshReports(); } catch (e) { toast(e.message, true); }
-    if (ok) toast(`${ok} report${ok > 1 ? 's' : ''} added to the history${S.winDays || S.addedSt ? '' : '. Pick a 7 / 14 / 30-day window in the top bar to use them'}`);
+    if (ok) toast(`${ok} report${ok > 1 ? 's' : ''} added to the history. The Action Plan now uses them.`);
     render();
   }
 
@@ -1366,7 +1446,8 @@
   const SETTING_FIELDS = [
     ['targetAcos', 'Target ACOS', '%', 'The ACOS every rule optimises toward.'],
     ['minBid', 'Minimum bid', '$', 'Bids never go below this.'], ['maxBid', 'Maximum bid', '$', 'Bids never go above this.'],
-    ['maxBidUp', 'Max bid increase per cycle', '%', 'Caps each raise, so changes stay gradual.'], ['maxBidDown', 'Max bid decrease per cycle', '%', 'Caps each cut.'],
+    ['maxBidUp', 'Max bid increase per cycle', '%', 'Caps each raise. Adjusts by up to 40% as the plan learns whether raises pay off.'], ['maxBidDown', 'Max bid decrease per cycle', '%', 'Caps each cut. Adjusts in the same way.'],
+    ['waitDays', 'Wait after a change', 'days', 'A changed bid is left alone until it has 10 clicks, at most this long.'], ['settleDays', 'Newest days left out', 'days', 'Amazon adds sales to the last days for a while, so they look worse than they are. Needs daily reports.'],
     ['negMinClicks', 'Negative: minimum clicks', '', 'Never negate a search term on fewer clicks than this.'],
     ['negConfidence', 'Negative: confidence', '%', 'How sure the data must be that a term converts below break-even (for target ACOS at its own cost per click) before it is negated. 80% ≈ spend of 1.6x one allowed sale with no order; 90% ≈ 2.3x.'],
     ['harvestMinOrders', 'Harvest: minimum orders', '', 'Orders a search term needs before it is ticked to move into a manual Exact campaign. Terms with fewer are listed as unticked candidates.'],
@@ -1387,10 +1468,25 @@
       <div class="card mt"><div class="card-h"><h3>Optimisation rules</h3><span class="sub">Saved per client · applied to every period</span><span class="spacer"></span><button class="btn sm ghost" id="setDefaults">Reset to defaults</button></div><div class="card-b"><div class="form-grid">
         ${SETTING_FIELDS.map(([k, l, unit, help]) => `<div class="field"><label for="set_${k}">${l}</label><div class="with-unit"><input class="input num" type="number" step="any" min="0" id="set_${k}" value="${s[k]}">${unit ? `<span>${unit === '$' ? curSymbol() : unit}</span>` : ''}</div><small>${help}</small></div>`).join('')}
       </div><div style="margin-top:18px;display:flex;gap:10px"><button class="btn primary" id="setSave">Save & re-analyze</button></div></div></div>
+      ${targetsCard(s)}
       <div class="card mt"><div class="card-h"><h3>Uploaded periods</h3></div><div class="card-b" style="padding:12px 0 0">${table('setPeriods', [
         { k: 'l', label: 'Period', f: (p) => `<b>${esc(periodLabel(p))}</b>` }, { k: 'f', label: 'Files', f: (p) => `<span class="small muted">${esc((p.files && p.files.bulk) || '')}${p.files && p.files.st ? '<br>' + esc(p.files.st) : ''}</span>` },
         { k: 'u', label: 'Uploaded', f: (p) => new Date(p.uploadedAt).toLocaleString() }, { k: 'x', label: '', f: (p) => `<button class="btn sm danger" data-del-period="${p.id}">${icon('trash')} Delete</button>` }], S.periods, { empty: 'No uploads yet' })}</div></div>
+      <div class="card mt"><div class="card-h"><h3>Backup</h3><span class="sub" id="bkInfo"></span></div><div class="card-b"><p class="small muted" style="margin:0 0 12px">One file with every client's uploads, reports, plans, history and logins. Keep it somewhere private, e.g. once a month.</p>
+        <div style="display:flex;gap:10px;flex-wrap:wrap"><a class="btn" href="/api/backup" id="bkGet" download>${icon('download')} Download backup</a><label class="btn ghost" style="cursor:pointer">${icon('upload')} Restore from a backup<input type="file" id="bkPut" accept=".gz" hidden></label></div></div></div>
       <div class="card mt" style="border-color:var(--crit-soft)"><div class="card-h"><h3>Danger zone</h3></div><div class="card-b"><button class="btn danger" id="delClient">${icon('trash')} Delete client and all its data</button></div></div>`;
+  }
+  /** Own target ACOS per campaign and margin per product: both optional, empty = the client's target. */
+  function targetsCard(s) {
+    const r = S.result; if (!r) return ''; const sb = new Map(); ((S.period.bulk.sb && S.period.bulk.sb.entities) || []).forEach((e) => { if (e.entity === 'Campaign') sb.set(e.campaignId, e); });
+    const camps = r.campaigns.filter((c) => c.state === 'enabled' || (s.campaignTargets || {})[c.id]).map((c) => ({ id: c.id, name: c.name, sub: c.m.sales ? pct(c.m.acos) + ' ACOS' : 'no sales', t: c.ownTarget ? '' : c.target }))
+      .concat([...sb.values()].filter((e) => e.state === 'enabled').map((e) => ({ id: e.campaignId, name: e.campaignName, sub: 'Sponsored Brands' })));
+    const line = (attr, id, title, sub, v, ph) => `<label class="tgt-row"><span><b class="trunc" title="${esc(title)}">${esc(title)}</b><small class="muted">${esc(sub)}</small></span><span class="with-unit"><input class="input num" type="number" step="any" min="0" max="500" ${attr}="${esc(id)}" value="${v > 0 ? v : ''}" placeholder="${ph}" aria-label="${esc(title)}"><span>%</span></span></label>`;
+    return `<div class="card mt"><div class="card-h"><h3>Targets per campaign and product margins</h3><span class="sub">Optional. Empty uses the ${s.targetAcos}% target</span></div><div class="card-b"><div class="grid g-2">
+      <div><h4 class="tgt-h">Target ACOS per campaign</h4><div class="tgt-list">${camps.map((c) => line('data-ct', c.id, c.name, c.sub, +(s.campaignTargets || {})[c.id], c.t ? +(c.t * 100).toFixed(1) : s.targetAcos)).join('') || '<p class="small muted">No enabled campaigns.</p>'}</div></div>
+      <div><h4 class="tgt-h">Margin before ads, per product</h4><div class="tgt-list">${r.products.filter((p) => p.sku).map((p) => line('data-pm', p.sku, p.sku, p.asin, +(s.productMargins || {})[p.sku], '—')).join('') || '<p class="small muted">No products in this bulk file.</p>'}</div>
+        <p class="small muted" style="margin:10px 0 0">Price minus product cost, fees and shipping, as % of the price. When it is below the target, the plan aims for the margin instead, so ads don't lose money on a sale.</p></div>
+      </div><div style="margin-top:16px"><button class="btn primary" data-save-settings>Save & re-analyze</button></div></div></div>`;
   }
   /** Each client has its own read-only login that opens only this account. */
   function clientLoginCard() {
@@ -1411,14 +1507,25 @@
       if (!confirm(`Remove the client login for ${S.client.name}? The client is signed out right away.`)) return;
       try { setLogin(await api('DELETE', `/api/clients/${S.client.id}/login`)); toast('Client login removed'); } catch (e) { toast(e.message, true); }
     });
-    $('#setSave').addEventListener('click', async () => {
+    $$('#setSave, [data-save-settings]').forEach((b) => b.addEventListener('click', async () => {
       const s = Object.assign({}, S.client.settings || {});
       SETTING_FIELDS.forEach(([k]) => { const v = parseFloat($('#set_' + k).value); if (isFinite(v)) s[k] = v; });
       s.brandTerms = $('#setBrand').value; s.rulesVersion = 2; delete s.negCpaMultiple;
+      [['ct', 'campaignTargets'], ['pm', 'productMargins']].forEach(([a, k]) => { const o = Object.assign({}, s[k]); $$(`[data-${a}]`).forEach((el) => { const v = parseFloat(el.value); if (v > 0) o[el.dataset[a]] = v; else delete o[el.dataset[a]]; }); s[k] = o; });
       try {
         const c = await api('PUT', `/api/clients/${S.client.id}`, { name: $('#setName').value, settings: s });
         Object.assign(S.client, c); renderClientSelect(); await analyzeCurrent(); toast('Settings saved. Analysis updated.'); render();
       } catch (e) { toast(e.message, true); }
+    }));
+    const info = () => api('GET', '/api/backup/info').then((x) => { const el = $('#bkInfo'); if (el) el.textContent = x.at ? `Last download ${new Date(x.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : 'Not downloaded yet'; }).catch(() => {});
+    info(); $('#bkGet').addEventListener('click', () => setTimeout(info, 4000));
+    $('#bkPut').addEventListener('change', async (e) => {
+      const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+      if (prompt(`Restoring replaces ALL clients, uploads and history with the contents of ${f.name}.\n\nType RESTORE to continue.`) !== 'RESTORE') return;
+      try {
+        const res = await fetch('/api/restore', { method: 'POST', headers: { 'Content-Type': 'application/gzip' }, body: f }); const j = await res.json().catch(() => ({})); if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
+        S.clients = await api('GET', '/api/clients'); await selectClient(S.clients[0] && S.clients[0].id); S.view = 'overview'; render(); toast(`Restored ${j.clients} client${j.clients === 1 ? '' : 's'} from the backup of ${new Date(j.at).toLocaleDateString()}`);
+      } catch (err) { toast(err.message, true); }
     });
     $('#setDefaults').addEventListener('click', () => { SETTING_FIELDS.forEach(([k]) => { $('#set_' + k).value = E.DEFAULT_SETTINGS[k]; }); });
     $$('[data-del-period]').forEach((b) => b.addEventListener('click', async () => {
@@ -1493,7 +1600,6 @@
     else if (act === 'export-terms') { const ws = XLSX.utils.json_to_sheet(termRows(termsFiltered())); const blob = new Blob([XLSX.utils.sheet_to_csv(ws)], { type: 'text/csv' }); const url = URL.createObjectURL(blob); const l = document.createElement('a'); l.href = url; l.download = `search_terms_${fileSafe(S.client.name)}.csv`; l.click(); URL.revokeObjectURL(url); }
     else if (act === 'print') window.print();
     else if (act === 'new-client') newClientModal();
-    else if (act === 'use-window') applyWindow(+a.dataset.days);
     else if (act === 'add-brand') addBrandTerm(a.dataset.term);
     else if (act === 'rename-client') renameClientModal();
     else if (act === 'sel-prio') { S.result.recs.forEach((r) => { r.selected = r.done ? false : r.defaultSelected; const d = !r.done && (S.period.decisions || {})[r.key]; if (d) delete d.s; }); syncLinked(); saveDecisions(); rerenderView(); }
@@ -1506,7 +1612,7 @@
   async function applyWindow(days, range) {
     S.winDays = days; if (range) S.winRange = range;
     $('#content').innerHTML = '<div class="loading-screen"><span class="spin"></span></div>';
-    try { await analyzeCurrent(); } catch (err) { toast(err.message, true); }
+    try { await analyzeCurrent(true); } catch (err) { toast(err.message, true); }
     renderPeriodSelect(); render();
     if (isAdmin() && S.client) { try { const c = await api('PUT', `/api/clients/${S.client.id}`, { settings: Object.assign({}, S.client.settings || {}, { analysisDays: S.winDays }, S.winRange ? { analysisRange: S.winRange } : {}) }); Object.assign(S.client, c); } catch { /* keeps working locally */ } }
   }

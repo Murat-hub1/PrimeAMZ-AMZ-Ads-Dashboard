@@ -447,7 +447,9 @@ table.t { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 
 .tsel { position: relative; display: inline-flex; align-items: center; margin: 0; }
 .tsel > span { position: absolute; left: 13px; top: 50%; transform: translateY(-50%); font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-3); pointer-events: none; padding-right: 9px; border-right: 1px solid var(--border); line-height: 14px; }
 .tsel select.select { padding-left: 86px; }
-.tsel #winSel { padding-left: 62px; }
+.tsel #winSel { padding-left: 68px; }
+.tsel[hidden] { display: none; }
+.cat-chips[hidden] { display: none; }
 
 /* changes applied in Amazon */
 .pending-bar, .done-log { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 14px; border-radius: 10px; margin-bottom: 14px; font-size: 13px; border: 1px solid var(--border); }
@@ -471,3 +473,11 @@ tr.is-done td { opacity: .62; } tr.is-done td:first-child { opacity: 1; }
 .why-list li.bad span { color: var(--text); font-weight: 600; }
 
 .hist { border: 1px solid var(--border); border-radius: 10px; margin-bottom: 10px; } .hist summary { padding: 11px 14px; cursor: pointer; color: var(--text); font-size: 13.5px; } .hist .table-wrap { border-top: 1px solid var(--border); }
+
+/* results of applied changes, targets per campaign */
+.done-results { flex-basis: 100%; padding-left: 26px; font-size: 12.5px; } .done-results b { color: var(--text); }
+.tgt-h { font-size: 13px; margin: 0 0 8px; }
+.tgt-list { max-height: 330px; overflow: auto; border: 1px solid var(--border); border-radius: 10px; }
+.tgt-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid var(--border); } .tgt-row:last-child { border-bottom: 0; }
+.tgt-row > span:first-child { min-width: 0; font-size: 13px; } .tgt-row small { display: block; } .tgt-row .trunc { display: block; max-width: 100%; }
+.tgt-row .with-unit { flex: none; width: 104px; position: relative; } .tgt-row .with-unit .input { width: 100%; padding-right: 28px; } .tgt-row .with-unit span { position: absolute; right: 11px; top: 50%; transform: translateY(-50%); color: var(--text-3); font-size: 12.5px; }

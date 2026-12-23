@@ -285,20 +285,64 @@ function describeChange(p, k, v) {
   return { k, v, y, c: camp.campaignName || cid, g: group.adGroupName || '', t, tt: '', f, u: field === 'Bid' || field === 'Daily Budget' ? '$' : field === 'Percentage' ? '%' : '' };
 }
 /** Every upload to Amazon that was marked done, from all bulk files of this client, newest first. */
-app.get('/api/clients/:cid/applied', adminOnly, wrap(async (req, res) => {
-  if (!validId(req.params.cid)) throw notFound();
-  let files = []; try { files = await fsp.readdir(periodDir(req.params.cid)); } catch { /* none */ }
+async function appliedBatches(cid) {
+  let files = []; try { files = await fsp.readdir(periodDir(cid)); } catch { /* none */ }
   const out = [];
   for (const f of files.filter((x) => x.endsWith('.json.gz'))) {
-    let p; try { p = await readPeriod(req.params.cid, f.replace('.json.gz', '')); } catch { continue; }
+    let p; try { p = await readPeriod(cid, f.replace('.json.gz', '')); } catch { continue; }
     (p.batches || []).forEach((b) => {
       const open = new Set(b.keys || []); // changes un-marked one by one leave the list
       const items = b.items ? b.items.filter((x) => open.has(x.k)).map((x) => (x.y ? x : describeChange(p, x.k, x.v))) : (b.keys || []).map((k) => describeChange(p, k, ((p.done || {})[k] || {}).v));
       out.push({ id: b.id, at: b.at, doneAt: b.doneAt || b.at, file: b.file || '', n: items.length, periodId: p.id, uploadedAt: p.uploadedAt, start: p.start, end: p.end, items });
     });
   }
-  out.sort((a, b) => String(b.doneAt).localeCompare(String(a.doneAt)));
-  res.json(out);
+  return out.sort((a, b) => String(b.doneAt).localeCompare(String(a.doneAt)));
+}
+app.get('/api/clients/:cid/applied', adminOnly, wrap(async (req, res) => { if (!validId(req.params.cid)) throw notFound(); res.json(await appliedBatches(req.params.cid)); }));
+// How applied changes did, once that is settled (change id -> result). Kept apart so it outlives the report dates it was measured on.
+const outcomeFile = (cid) => path.join(periodDir(cid), 'outcomes.json');
+/** What the plan needs to know about earlier changes. Client logins get it too, so they see the same plan. */
+app.get('/api/clients/:cid/changes', wrap(async (req, res) => {
+  if (!validId(req.params.cid)) throw notFound();
+  const [batches, outcomes] = await Promise.all([appliedBatches(req.params.cid), readJson(outcomeFile(req.params.cid), {})]);
+  res.json({ batches: batches.map((b) => ({ id: b.id, at: b.at, doneAt: b.doneAt, periodId: b.periodId, uploadedAt: b.uploadedAt, items: b.items })), outcomes });
+}));
+app.put('/api/clients/:cid/outcomes', adminOnly, wrap(async (req, res) => {
+  if (!validId(req.params.cid)) throw notFound();
+  const add = req.body && req.body.outcomes; if (!add || typeof add !== 'object' || Array.isArray(add)) throw badRequest('No results to save');
+  const side = (x) => ({ d: +(x && x.d) || 0, spend: +(x && x.spend) || 0, sales: +(x && x.sales) || 0, orders: +(x && x.orders) || 0 });
+  await lockPeriods(req.params.cid, async () => {
+    const all = await readJson(outcomeFile(req.params.cid), {});
+    Object.entries(add).slice(0, 5000).forEach(([id, o]) => { if (id.length < 600 && o && /^(worked|worse|flat|none)$/.test(o.r)) { all[id] = { r: o.r, b: side(o.b), a: side(o.a) }; if (isFinite(o.v) && o.v !== null) all[id].v = +o.v; if (o.up === true) all[id].up = true; } });
+    await fsp.mkdir(periodDir(req.params.cid), { recursive: true }); await writeJsonAtomic(outcomeFile(req.params.cid), all);
+  });
+  res.json({ ok: true });
+}));
+
+// ---------------------------------------------------------------- is this file from the right account?
+const campaignCache = new Map(); // upload -> its campaigns; a stored bulk file never changes
+async function clientCampaigns(cid) {
+  let files = []; try { files = await fsp.readdir(periodDir(cid)); } catch { /* none */ }
+  const ids = new Set(); const names = new Set();
+  for (const f of files.filter((x) => x.endsWith('.json.gz'))) {
+    const key = cid + '/' + f;
+    if (!campaignCache.has(key)) {
+      const c = { ids: [], names: [] };
+      try { const p = await readPeriod(cid, f.replace('.json.gz', '')); (p.bulk.entities || []).concat((p.bulk.sb && p.bulk.sb.entities) || []).forEach((e) => { if (/^campaign$/i.test(e.entity)) { if (e.campaignId) c.ids.push(e.campaignId); if (e.campaignName) c.names.push(e.campaignName.trim().toLowerCase()); } }); } catch { continue; }
+      campaignCache.set(key, c);
+    }
+    const c = campaignCache.get(key); c.ids.forEach((x) => ids.add(x)); c.names.forEach((x) => names.add(x));
+  }
+  return { ids, names };
+}
+/** Compare a file's campaigns with this client's earlier bulk files and with the other clients'. */
+app.post('/api/clients/:cid/match', adminOnly, wrap(async (req, res) => {
+  if (!validId(req.params.cid)) throw notFound();
+  const ids = [...new Set([].concat(req.body.ids || []).map(String))].slice(0, 5000); const names = [...new Set([].concat(req.body.names || []).map((x) => String(x).trim().toLowerCase()))].slice(0, 5000);
+  const shared = (c) => (ids.length ? ids.filter((x) => c.ids.has(x)).length : names.filter((x) => c.names.has(x)).length);
+  const own = await clientCampaigns(req.params.cid); let other = null;
+  for (const c of await readClients()) { if (c.id === req.params.cid) continue; const n = shared(await clientCampaigns(c.id)); if (n && (!other || n > other.shared)) other = { name: c.name, shared: n }; }
+  res.json({ total: ids.length || names.length, known: own.ids.size, shared: shared(own), other });
 }));
 app.patch('/api/clients/:cid/periods/:pid', adminOnly, wrap(async (req, res) => {
   if (!validId(req.params.cid) || !validId(req.params.pid)) throw notFound();
@@ -410,6 +454,43 @@ app.delete('/api/clients/:cid/reports/:rid', adminOnly, wrap(async (req, res) =>
   if (!validId(req.params.cid) || !validId(req.params.rid)) throw notFound();
   await lock(req.params.cid, () => removeReport(req.params.cid, req.params.rid));
   res.json({ ok: true });
+}));
+
+// ---------------------------------------------------------------- backup
+// One gzipped file, one line per stored file. It holds every client's data and the (hashed) client logins.
+const BACKUP_FILE = /^(clients\.json|(periods|reports)\/[a-z0-9-]{4,64}\/[a-z0-9-]{4,64}\.json(\.gz)?)$/i;
+const backupInfo = path.join(DATA_DIR, 'last-backup.json');
+app.get('/api/backup/info', adminOnly, wrap(async (req, res) => res.json(await readJson(backupInfo, { at: null }))));
+app.get('/api/backup', adminOnly, wrap(async (req, res) => {
+  const files = ['clients.json'];
+  for (const top of ['periods', 'reports']) for (const cid of await fsp.readdir(path.join(DATA_DIR, top)).catch(() => [])) for (const f of await fsp.readdir(path.join(DATA_DIR, top, cid)).catch(() => [])) files.push(`${top}/${cid}/${f}`);
+  const list = files.filter((f) => BACKUP_FILE.test(f)); const at = new Date().toISOString();
+  res.setHeader('Content-Type', 'application/gzip'); res.setHeader('Content-Disposition', `attachment; filename="PrimeAMZ_backup_${at.slice(0, 10)}.gz"`); res.setHeader('Cache-Control', 'no-store');
+  const gz = zlib.createGzip(); gz.pipe(res);
+  const write = (o) => new Promise((ok, no) => { if (res.destroyed) return no(new Error('Download stopped')); return gz.write(JSON.stringify(o) + '\n', (e) => (e ? no(e) : ok())); });
+  try {
+    await write({ primeamz: 1, at });
+    let n = 0; for (const f of list) { const b = await fsp.readFile(path.join(DATA_DIR, f)).catch(() => null); if (b) { await write({ f, d: b.toString('base64') }); n++; } }
+    await write({ end: true, files: n }); gz.end(); await writeJsonAtomic(backupInfo, { at });
+  } catch (e) { console.error('backup', e.message); res.destroy(); } // a cut-off file has no end line and can't be restored by mistake
+}));
+app.post('/api/restore', adminOnly, express.raw({ type: 'application/gzip', limit: '1gb' }), wrap(async (req, res) => {
+  const bad = () => badRequest('This is not a complete PrimeAMZ backup file. Nothing was changed.');
+  let lines; try { lines = (await require('util').promisify(zlib.gunzip)(req.body)).toString('utf8').trim().split('\n').map((l) => JSON.parse(l)); } catch { throw bad(); }
+  const head = lines.shift(); const end = lines.pop();
+  if (!head || head.primeamz !== 1 || !end || end.end !== true || end.files !== lines.length || !lines.every((l) => l && BACKUP_FILE.test(l.f) && typeof l.d === 'string')) throw bad();
+  const list = lines.find((l) => l.f === 'clients.json'); let clients; try { clients = JSON.parse(Buffer.from(list.d, 'base64').toString('utf8')); } catch { throw bad(); }
+  if (!Array.isArray(clients) || !clients.every((c) => c && validId(c.id) && typeof c.name === 'string')) throw bad();
+  // write everything beside the live data first, then swap; what was there stays in "before-restore" (the latest one)
+  const tmp = path.join(DATA_DIR, 'restoring-' + newId()); const old = path.join(DATA_DIR, 'before-restore');
+  await fsp.mkdir(path.join(tmp, 'periods'), { recursive: true }); await fsp.mkdir(path.join(tmp, 'reports'), { recursive: true });
+  try { for (const l of lines) { const f = path.join(tmp, l.f); await fsp.mkdir(path.dirname(f), { recursive: true }); await fsp.writeFile(f, Buffer.from(l.d, 'base64')); } } catch (e) { await fsp.rm(tmp, { recursive: true, force: true }); throw Object.assign(new Error('Not enough space to restore. Nothing was changed.'), { status: 507, cause: e }); }
+  await lockClients(async () => {
+    fs.rmSync(old, { recursive: true, force: true }); fs.mkdirSync(old);
+    ['clients.json', 'periods', 'reports'].forEach((f) => { if (fs.existsSync(path.join(DATA_DIR, f))) fs.renameSync(path.join(DATA_DIR, f), path.join(old, f)); fs.renameSync(path.join(tmp, f), path.join(DATA_DIR, f)); });
+    fs.rmSync(tmp, { recursive: true, force: true }); campaignCache.clear();
+  });
+  res.json({ ok: true, clients: clients.length, at: head.at });
 }));
 
 // ---------------------------------------------------------------- AI (OpenAI)

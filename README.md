@@ -1,13 +1,13 @@
 # PrimeAMZ Ads Intelligence
 
-A password-protected dashboard for bi-weekly Amazon Sponsored Products and Sponsored Brands
-optimisation. Every 14 days you upload the **bulk file**, the **SP search term report** and,
+A password-protected dashboard for weekly Amazon Sponsored Products and Sponsored Brands
+optimisation. Every week, or whenever you have a new bulk file, you upload the **bulk file**, the **SP search term report** and,
 optionally, the **Sponsored Brands keyword report**. The dashboard analyses them and gives you a
 prioritised action plan. It also produces a **bulk file you can upload to Amazon Ads directly**.
 
 Past reports can be uploaded on their own (no bulk file) into a per-client **report history**.
-A **7 / 14 / 30 / 60 / 90-day window**, or **custom dates** (type a range or click a report in the history to use its dates), in the top bar then analyses every report in that window,
-so the decisions and the AI summaries use more data than one 14-day upload.
+A **7 / 14 / 30 / 60 / 90-day window**, or **custom dates** (type a range or click a report in the history to use its dates), in the top bar sets the dates of the charts,
+tables and AI summaries. The Action Plan picks its own dates from the same history and never changes with that menu.
 
 ## What it does
 
@@ -26,13 +26,21 @@ so the decisions and the AI summaries use more data than one 14-day upload.
 | **Upload Data** | *Full review* (bulk + SP report + SB report) or *Past reports only* (any number of SP/SB reports, any date range). Report history with day-by-day coverage |
 | **Settings** | Per-client target ACOS and every rule threshold, brand terms that are never negated |
 
+### The weekly plan
+- **One plan per bulk file.** It says what to change today, starting from the bids in that file. It is the same whichever dates the charts show, and the same in the client login.
+- **Dates per decision.** Negatives and new keywords use search terms of the last 60 days. A bid uses the results since its last change when those have 100 clicks, else the last 30 days, else 60. With daily reports the newest 3 days (setting) are left out, because Amazon keeps adding sales to them.
+- **No repeated push.** Clicks are compared with the bid that was in force when they came in, so the same clicks never move a bid twice. A changed bid waits until it has 5 days and 10 clicks, at most 14 days (setting); budgets and placements wait 7 days. These are in the *Waiting* tab.
+- **Results.** Each change marked as done is measured, up to 28 days before against up to 28 days after: *Worked*, *No clear change*, *Did worse*, *Too early*, *Not in Amazon* (the next bulk file still shows the old value) or *Needs daily reports* (a summary report runs over the change). A raise worked when sales per day went up within the target; a cut worked when ACOS was above target and it saved more than the lost sales were worth (80% confidence).
+- **Learning.** After 5 measured raises (or cuts), the largest step per cycle moves between 0.6x and 1.4x of the setting, depending on how many worked. A change in the direction that did worse last time is listed but not ticked.
+- **Checks.** A bulk file or report whose campaigns belong to another client asks before it is saved. The plan warns when its bulk file is 8+ days old, is not the latest one, or is much newer than the reports.
+
 ### Optimisation rules (all thresholds editable per client)
-- **Bids**: lower bids above target ACOS (proportional, capped at −35%/cycle); raise bids on profitable targets (up to +25%/cycle); cut or pause targets that spend without converting; small raises for targets with low visibility.
-- **Harvest**: search terms with at least 2 orders (setting) at ≤ 1.5× target ACOS go into a manual **Exact** campaign per source campaign (one ad group per source ad group, ASINs in their own ad group), with the same SKUs. A live "… | Exact | PAMZ" campaign from an earlier harvest is used again, because Amazon needs unique campaign names; if that one is paused or archived, the new campaign gets a number. One-order terms are listed as unticked candidates. Starting bid = order value × expected conversion × target ACOS, where expected conversion blends the term's own clicks with its campaign's rate (15 pseudo-clicks), capped at 1.3× the current CPC. The isolation negative in the source campaign is paired with its harvest: it is ticked, unticked and written to the bulk file only together with it.
+- **Harvest**: search terms with at least 2 orders (setting) at ≤ 1.5× target ACOS go into a manual **Exact** campaign per source campaign (one ad group per source ad group, ASINs in their own ad group), with the same SKUs. A live "… | Exact | PAMZ" campaign from an earlier harvest is used again, because Amazon needs unique campaign names; if that one is paused or archived, the new campaign gets a number. A search gets one new keyword however many campaigns it sold in, and orders of campaigns that advertise the same SKU are added up. Searches over 10 words or 80 characters are skipped (Amazon's limit). One-order terms are listed as unticked candidates. Starting bid = order value × expected conversion × target ACOS, where expected conversion blends the term's own clicks with its campaign's rate (15 pseudo-clicks), capped at 1.3× the current CPC. The isolation negative in the source campaign is paired with its harvest: it is ticked, unticked and written to the bulk file only together with it.
 - **Negatives**: a statistical test instead of a flat click count. Break-even conversion = CPC ÷ (order value × target ACOS); a term is negated when, with its clicks and orders, it is at least 80% likely (setting) to convert below that rate (Poisson), with at least 8 clicks. 90%+ is high priority. One-order terms need 95% and stay unticked. Amazon's negative exact also blocks the singular / plural form, so a term is not negated when that form sells or when the ad group bids on it. Brand terms (including joined/split spellings and one-letter typos) and the account's own advertised ASINs are never negated; with no brand terms set the Action Plan suggests likely ones from campaign names.
 - **Only where ads run**: harvests, negatives and bids are suggested only for enabled campaigns and ad groups. Searches from paused or archived ones still count in the totals.
 - **Days and currency**: budget use and 14-day estimates divide by the days that have reports, not by the length of the window. Amounts are shown in the currency of the client's reports.
-- **Bids**: value-based. A click is worth order value × expected conversion × target ACOS (expected conversion as above), divided by the usual CPC/bid ratio; the bid moves toward that, at most +25% / −35% per cycle (brand keywords at most −10%), and only when the change is 8% or more. Targets with 0 orders are paused only at 95% confidence and ≥ 3× the allowed cost per sale.
+- **Bids**: value-based. A click is worth order value × expected conversion × target ACOS (expected conversion as above), divided by the usual CPC/bid ratio; the bid moves toward that, at most +25% / −35% per cycle (brand keywords at most −10%), and only when the change is 8% or more and larger than chance. Clicks that cost over twice today's bid were paid at an older bid, so over target they are no reason to raise it. Targets with 0 orders are paused only at 95% confidence and ≥ 3× the allowed cost per sale.
+- **Targets**: one target ACOS per client, with an optional own target per campaign and margin per product (Settings). When a product's margin is below the target, its campaigns aim for the margin. Products then also show profit after ads.
 - **Brand terms** should be your own brand names (e.g. pickleballflow, flowshot), not category words: a term matching 30%+ of all searches gets a warning, because it blocks nearly every negative. Brand searches are never negated, including the isolation negative of a harvest (the source campaign keeps serving them).
 - **Automatic check on download**: every bulk file is checked before it is saved (first columns Product / Entity / Operation, valid operations, no missing IDs, bids of at least $0.02, placement percentages 0-900). If something is wrong, the download stops with the reason.
 - **Marketplace spellings**: some marketplaces (e.g. CA) export bulk files with sentence-case columns and entity names ("Campaign name", "Ad group", "Product targeting"). Both spellings are read, and a downloaded bulk file keeps the column names of the file it came from.
@@ -49,7 +57,7 @@ so the decisions and the AI summaries use more data than one 14-day upload.
 - Every SP search term and SB report is stored by date per client (`DATA_DIR/reports/<client>/`), whether uploaded with a period or on its own.
 - With *Last N days* selected, the window ends on the current period's end date. With *Custom dates*, it is exactly the range you pick (up to 366 days); the dialog shows how many of those days your SP and SB reports cover. Search terms, harvests, negatives, n-grams, target bids, campaign metrics and budget use come from the merged reports in the window. Placements, product ads and CTR/impressions stay on the bulk file (search term reports only list searches that got a click).
 - Overlapping reports never count twice, also when a campaign or ad group was renamed between them (matched by ID; two reports in the old format have no IDs, so a rename between those can't be recognised). Each day is taken from one report: reports with daily rows first, then the shorter report, then the newest upload. A longer summary report (e.g. a month) that contains a shorter one has the shorter report's numbers subtracted search term by search term and keeps only the rest; partial overlaps between summaries are split by day. The report history shows how many days of each report are used and the combined totals.
-- The Action Plan opens with the data it is based on: the dates, which reports (and how many of their days), coverage, and what comes from the bulk file. In *Upload period* mode only that period's report is used (or, when the bulk file was uploaded alone, the history reports for its dates, which are read from the bulk file's name if not entered); the banner offers a longer window when older reports exist.
+- When a summary report covers more days than the dates on screen, its totals are split evenly by day and the page says *Estimated*. Daily reports give exact numbers.
 - The *Bulk file* menu names each upload by the day it was uploaded, newest first and marked *latest*. The newest upload opens by default, whatever dates it covers.
 - The overview shows how many days of the window are covered, and compares with the prior N days when at least 80% of them are covered.
 The generated bulk file uses the sheet name, all columns, and the enum values
@@ -86,14 +94,17 @@ Test the engine on files without the UI:
 node test/run.js path/to/bulk.xlsx path/to/search_terms.xlsx [path/to/sb_keyword_report.xlsx] [--days 30] [--out out_bulk.xlsx]
 ```
 
-## Bi-weekly routine
+## Weekly routine
 1. Amazon Ads → Bulk operations → last 14 days, Sponsored Products + Sponsored Brands + search term data → download.
-2. Download the SP Search term report and the Sponsored Brands Keyword report for the same 14 days.
-3. Dashboard → Upload Data → drop the files → **Analyze & save period**. Choose a window (e.g. Last 30 days) in the top bar if the report history has more data.
+2. Amazon Ads → Reporting → Search term report and Targeting report for the last 30 days, Time unit **Daily**. The repeated days are counted once, with the newest numbers.
+3. Dashboard → Upload Data → drop the files → **Analyze & save period**.
 4. Review the **Action Plan**, adjust values, **Download bulk file**.
 5. Amazon Ads → Bulk operations → Upload. Check the processing report.
 6. Once Amazon shows the upload as processed, press **Mark as done** in the Action Plan. Those changes move to the *Done* tab, are greyed out and never go into a bulk file again; the rest stay *Open*, so you can come back for lower-priority items and download again. If Amazon reported errors, press *Not uploaded* (or *undo* on an applied upload) to reopen them. **View full history** lists every upload marked done, over all bulk files, with the old and new value of each change.
 7. Share the **Client Report** (PDF) or the client login.
+
+## Backup
+Settings → **Backup** downloads one file with every client's uploads, reports, plans, history and logins (passwords only as hashes). **Restore** replaces everything with such a file; incomplete or changed files are refused, and the data from before is kept in `DATA_DIR/before-restore`. Keep the file private.
 
 ## Notes
 - Files are parsed in the browser. The server stores the parsed data per client, gzipped, in `DATA_DIR`.
